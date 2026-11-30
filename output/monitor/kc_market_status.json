@@ -1,13 +1,13 @@
 {
-  "timestamp": "2026-11-30T11:51:43.386287",
+  "timestamp": "2026-11-30T12:06:47.129209",
   "as_of_report_date": "2026-11-27",
   "kcz26_price": 282.0,
-  "kch27_price": 275.9,
-  "kck27_price": 269.55,
-  "spread_zh_cents": 6.1,
+  "kch27_price": 273.95,
+  "kck27_price": 267.6,
+  "spread_zh_cents": 8.05,
   "spread_hk_cents": 6.35,
-  "price_source": "Live Market (CQG Desktop \u00b7 06:51 ET)",
-  "quote_time_ny": "2026-11-30 06:51 ET",
+  "price_source": "Live Market (CQG Desktop \u00b7 07:06 ET)",
+  "quote_time_ny": "2026-11-30 07:06 ET",
   "certified_stocks_bags": 285269,
   "certified_stock_delta_bags": 2233,
   "pending_grading_bags": 253241,
@@ -23,7 +23,7 @@
   "last_grading_failed": 9643,
   "last_grading_rate": 41.0,
   "total_pipeline_bags": 538510,
-  "fetch_duration_ms": 144,
+  "fetch_duration_ms": 2548,
   "cqg_ok": true,
   "cqg_error": null
 }

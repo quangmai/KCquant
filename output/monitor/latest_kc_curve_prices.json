@@ -1,11 +1,11 @@
 {
   "kcz26": 282.0,
-  "kch27": 273.75,
-  "kck27": 196.0,
-  "spread_zh": 8.25,
-  "spread_hk": 77.75,
-  "price_source": "Live Market (CQG Desktop \u00b7 04:14 ET)",
-  "quote_time_ny": "2026-12-11 04:14 ET",
+  "kch27": 277.25,
+  "kck27": 268.45,
+  "spread_zh": 4.75,
+  "spread_hk": 8.8,
+  "price_source": "Live Market (CQG Desktop \u00b7 04:32 ET)",
+  "quote_time_ny": "2026-12-11 04:32 ET",
   "live_meta": {
     "kcz26": {
       "contract": "KCZ26",
@@ -15,38 +15,59 @@
       "high": 282.0,
       "low": 282.0,
       "volume": 0,
-      "datetime_ny": "2026-12-11 04:14 ET",
-      "time_str": "04:14 ET",
-      "source": "Live Market (CQG Desktop \u00b7 04:14 ET)"
+      "datetime_ny": "2026-12-11 04:32 ET",
+      "time_str": "04:32 ET",
+      "source": "Live Market (CQG Desktop \u00b7 04:32 ET)"
     },
     "kch27": {
       "contract": "KCH27",
       "cqg_symbol": "KCEH27",
-      "price": 273.75,
-      "prev_close": 278.4,
-      "high": 278.4,
-      "low": 272.15,
+      "price": 277.25,
+      "bid": 277.15,
+      "ask": 277.25,
+      "change": 2.15,
+      "prev_close": 275.1,
+      "high": 277.25,
+      "low": 277.15,
       "volume": 0,
-      "datetime_ny": "2026-12-11 04:14 ET",
-      "time_str": "04:14 ET",
-      "source": "Live Market (CQG Desktop \u00b7 04:14 ET)"
+      "datetime_ny": "2026-12-11 04:32 ET",
+      "time_str": "04:32 ET",
+      "source": "Live Market (CQG Desktop \u00b7 04:32 ET)"
     },
     "kck27": {
       "contract": "KCK27",
       "cqg_symbol": "KCEK27",
-      "price": 196.0,
-      "prev_close": 384.0,
-      "high": 430.0,
-      "low": 196.0,
+      "price": 268.45,
+      "bid": 268.35,
+      "ask": 268.5,
+      "change": 1.85,
+      "prev_close": 266.6,
+      "high": 268.5,
+      "low": 268.35,
       "volume": 0,
-      "datetime_ny": "2026-12-11 04:14 ET",
-      "time_str": "04:14 ET",
-      "source": "Live Market (CQG Desktop \u00b7 04:14 ET)"
+      "datetime_ny": "2026-12-11 04:32 ET",
+      "time_str": "04:32 ET",
+      "source": "Live Market (CQG Desktop \u00b7 04:32 ET)"
     },
-    "spread_zh": 8.25,
-    "spread_hk": 77.75,
-    "quote_time_ny": "2026-12-11 04:14 ET",
-    "source": "Live Market (CQG Desktop \u00b7 04:14 ET)"
+    "spread_zh": 4.75,
+    "spread_hk": 8.8,
+    "quote_time_ny": "2026-12-11 04:32 ET",
+    "source": "Live Market (CQG Desktop \u00b7 04:32 ET)",
+    "kcn27": {
+      "contract": "KCN27",
+      "cqg_symbol": "KCEN27",
+      "price": 262.15,
+      "bid": 262.15,
+      "ask": 262.3,
+      "change": 1.5,
+      "prev_close": 260.65,
+      "high": 262.3,
+      "low": 262.15,
+      "volume": 0,
+      "datetime_ny": "2026-12-11 04:32 ET",
+      "time_str": "04:32 ET",
+      "source": "Live Market (CQG Desktop \u00b7 04:32 ET)"
+    }
   },
   "cqg_ok": true
 }

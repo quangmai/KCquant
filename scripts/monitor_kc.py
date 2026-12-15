@@ -119,17 +119,18 @@ def evaluate_market_data(prices: dict, cert_df: pd.DataFrame) -> dict:
     return {
         "timestamp": datetime.now().isoformat(),
         "as_of_report_date": latest_cert_date.strftime("%Y-%m-%d"),
-        "kcz26_price": prices["kcz26"],
         "kch27_price": prices["kch27"],
         "kck27_price": prices["kck27"],
-        "spread_zh_cents": prices["spread_zh"],
+        "kcn27_price": prices["kcn27"],
         "spread_hk_cents": prices["spread_hk"],
+        "spread_kn_cents": prices["spread_kn"],
         "price_source": prices["price_source"],
         "quote_time_ny": prices.get("quote_time_ny", "N/A"),
         "certified_stocks_bags": int(latest_cert),
         "certified_stock_delta_bags": int(delta_cert),
         "pending_grading_bags": int(latest_pending),
         "pending_delta_bags": int(delta_pending),
+        "pipeline_delta_bags": int(delta_cert + delta_pending),
         "passed_today_bags": int(passed_today),
         "failed_today_bags": int(failed_today),
         "total_graded_today_bags": int(total_graded_today),
@@ -147,8 +148,8 @@ def evaluate_market_data(prices: dict, cert_df: pd.DataFrame) -> dict:
 def print_dashboard(data: dict):
     """Print a clean, professional market intelligence dashboard."""
     header_color = "\033[1;36m"  # Cyan
-    zh_color = "\033[1;32m" if data["spread_zh_cents"] >= 0 else "\033[1;31m"
     hk_color = "\033[1;32m" if data["spread_hk_cents"] >= 0 else "\033[1;31m"
+    kn_color = "\033[1;32m" if data["spread_kn_cents"] >= 0 else "\033[1;31m"
     reset = "\033[0m"
 
     print("\n" + "=" * 74)
@@ -156,13 +157,13 @@ def print_dashboard(data: dict):
     print("=" * 74)
 
     print(f"\n  📊 KC OUTRIGHT FUTURES PRICES:")
-    print(f"     • KCZ26 (Dec 26):        {data['kcz26_price']:.2f} ¢/lb")
     print(f"     • KCH27 (Mar 27):        {data['kch27_price']:.2f} ¢/lb")
     print(f"     • KCK27 (May 27):        {data['kck27_price']:.2f} ¢/lb")
+    print(f"     • KCN27 (Jul 27):        {data['kcn27_price']:.2f} ¢/lb")
 
     print(f"\n  📈 CALENDAR SPREADS:")
-    print(f"     • Z26 / H27 Spread:      {zh_color}{data['spread_zh_cents']:+.2f} ¢/lb{reset}")
     print(f"     • H27 / K27 Spread:      {hk_color}{data['spread_hk_cents']:+.2f} ¢/lb{reset}")
+    print(f"     • K27 / N27 Spread:      {kn_color}{data['spread_kn_cents']:+.2f} ¢/lb{reset}")
 
     print(f"\n  ☕ PHYSICAL CERTIFIED INVENTORY:")
     print(f"     • Certified Warehouse:   {data['certified_stocks_bags']:,} bags ({data['certified_stock_delta_bags']:+,} bags)")
@@ -205,9 +206,9 @@ def persist_results(data: dict, out_dir: Path):
 
 def main():
     ap = argparse.ArgumentParser(description="KC Coffee 'C' Market & Physical Inventory Monitor")
-    ap.add_argument("--z-price", type=float, help="Override KCZ26 futures price in cents/lb")
     ap.add_argument("--h-price", type=float, help="Override KCH27 futures price in cents/lb")
     ap.add_argument("--k-price", type=float, help="Override KCK27 futures price in cents/lb")
+    ap.add_argument("--n-price", type=float, help="Override KCN27 futures price in cents/lb")
     ap.add_argument("--settle-only", action="store_true", help="Use official daily settles instead of live intraday quote")
     ap.add_argument("--no-download", action="store_true", help="Skip checking for new online ICE reports")
     args = ap.parse_args()
@@ -223,9 +224,9 @@ def main():
 
     prices = get_latest_kc_curve_prices(
         raw_file=raw_curve_file,
-        z_override=args.z_price,
         h_override=args.h_price,
         k_override=args.k_price,
+        n_override=args.n_price,
         prefer_live=not args.settle_only
     )
 

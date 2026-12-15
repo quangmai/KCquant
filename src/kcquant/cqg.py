@@ -262,7 +262,7 @@ def fetch_cqg_quotes(contracts: list[str] | None = None, max_retries: int = 2) -
     if not creds:
         return None
 
-    target_contracts = contracts or ["KCZ26", "KCH27", "KCK27"]
+    target_contracts = contracts or ["KCH27", "KCK27", "KCN27"]
     cqg_targets = {c: to_cqg_symbol(c) for c in target_contracts}
 
     for attempt in range(max_retries + 1):

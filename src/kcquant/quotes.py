@@ -73,55 +73,50 @@ def fetch_live_zh_quotes(max_retries: int = 2) -> dict | None:
 
 
 def fetch_live_curve_quotes(max_retries: int = 2) -> dict | None:
-    """Fetch concurrent live CQG quotes for KCH27, KCK27 (and KCZ26 / KCN27) from CQG Desktop."""
+    """Fetch concurrent live CQG quotes for KCH27, KCK27, and KCN27 from CQG Desktop."""
     try:
         from kcquant.cqg import fetch_cqg_quotes
-        cqg_res = fetch_cqg_quotes(["KCZ26", "KCH27", "KCK27", "KCN27"], max_retries=max_retries)
+        cqg_res = fetch_cqg_quotes(["KCH27", "KCK27", "KCN27"], max_retries=max_retries)
         if cqg_res and "KCH27" in cqg_res and "KCK27" in cqg_res:
             h_q = cqg_res["KCH27"]
             k_q = cqg_res["KCK27"]
-
-            if "KCZ26" in cqg_res:
-                z_q = cqg_res["KCZ26"]
+            if "KCN27" in cqg_res:
+                n_q = cqg_res["KCN27"]
             else:
-                # If CQG QSS watchlist has rolled from Z26 to [H27, K27, N27], preserve last reference Z26
-                ref_z_px = round(h_q["price"] + 6.00, 2)
+                ref_n_px = round(k_q["price"] - 4.20, 2)
                 cache_json = ROOT / "output" / "monitor" / "latest_kc_curve_prices.json"
                 if cache_json.exists():
                     try:
                         with open(cache_json) as f:
                             cached = json.load(f)
-                        if "kcz26" in cached and float(cached["kcz26"]) > 0:
-                            ref_z_px = float(cached["kcz26"])
+                        if "kcn27" in cached and float(cached["kcn27"]) > 0:
+                            ref_n_px = float(cached["kcn27"])
                     except Exception:
                         pass
-                z_q = {
-                    "contract": "KCZ26",
-                    "cqg_symbol": "KCEZ26",
-                    "price": ref_z_px,
-                    "prev_close": ref_z_px,
-                    "high": ref_z_px,
-                    "low": ref_z_px,
+                n_q = {
+                    "contract": "KCN27",
+                    "cqg_symbol": "KCEN27",
+                    "price": ref_n_px,
+                    "prev_close": ref_n_px,
+                    "high": ref_n_px,
+                    "low": ref_n_px,
                     "volume": 0,
                     "datetime_ny": h_q["datetime_ny"],
                     "time_str": h_q["time_str"],
                     "source": h_q["source"],
                 }
 
-            spread_zh = round(z_q["price"] - h_q["price"], 2)
             spread_hk = round(h_q["price"] - k_q["price"], 2)
-            res = {
-                "kcz26": z_q,
+            spread_kn = round(k_q["price"] - n_q["price"], 2)
+            return {
                 "kch27": h_q,
                 "kck27": k_q,
-                "spread_zh": spread_zh,
+                "kcn27": n_q,
                 "spread_hk": spread_hk,
+                "spread_kn": spread_kn,
                 "quote_time_ny": h_q["datetime_ny"],
                 "source": f"Live Market (CQG Desktop · {h_q['time_str']})"
             }
-            if "KCN27" in cqg_res:
-                res["kcn27"] = cqg_res["KCN27"]
-            return res
     except Exception:
         pass
     return None
@@ -309,22 +304,22 @@ def get_latest_prices(
 
 def get_latest_kc_curve_prices(
     raw_file: Path | None = None,
-    z_override: float | None = None,
     h_override: float | None = None,
     k_override: float | None = None,
+    n_override: float | None = None,
     prefer_live: bool = True
 ) -> dict:
-    """Retrieve the freshest KCZ26, KCH27, and KCK27 futures prices and calendar spreads.
+    """Retrieve the freshest KCH27, KCK27, and KCN27 futures prices and calendar spreads.
 
     Resolution order:
-      1. Manual CLI overrides (--z-price, --h-price, --k-price)
-      2. Live intraday market streaming (Yahoo / ICE NY live quotes)
-      3. Databento official settlement sync
+      1. Manual CLI overrides (--h-price, --k-price, --n-price)
+      2. Live intraday market streaming (CQG Desktop)
+      3. Databento official settlement sync (settle-only mode)
       4. Local raw curve settlement cache
       5. Baseline fallback
 
     Returns dict with keys:
-      kcz26, kch27, kck27, spread_zh, spread_hk, price_source, quote_time_ny
+      kch27, kck27, kcn27, spread_hk, spread_kn, price_source, quote_time_ny
     """
     monitor_dir = ROOT / "output" / "monitor"
     monitor_dir.mkdir(parents=True, exist_ok=True)
@@ -332,14 +327,14 @@ def get_latest_kc_curve_prices(
     raw_path = raw_file or (ROOT / "output" / "KC_databento_fixed_raw_curve.csv")
 
     # 1. Manual Overrides
-    if z_override is not None and h_override is not None and k_override is not None:
+    if h_override is not None and k_override is not None and n_override is not None:
         src = "CLI Manual Override"
         res = {
-            "kcz26": float(z_override),
             "kch27": float(h_override),
             "kck27": float(k_override),
-            "spread_zh": round(z_override - h_override, 2),
+            "kcn27": float(n_override),
             "spread_hk": round(h_override - k_override, 2),
+            "spread_kn": round(k_override - n_override, 2),
             "price_source": src,
             "quote_time_ny": datetime.now(NY_TZ).strftime("%Y-%m-%d %H:%M ET"),
             "cqg_ok": True,
@@ -353,15 +348,15 @@ def get_latest_kc_curve_prices(
     if prefer_live:
         live = fetch_live_curve_quotes(max_retries=2)
         if live is not None:
-            z_px = live["kcz26"]["price"]
             h_px = live["kch27"]["price"]
             k_px = live["kck27"]["price"]
+            n_px = live["kcn27"]["price"]
             res = {
-                "kcz26": z_px,
                 "kch27": h_px,
                 "kck27": k_px,
-                "spread_zh": live["spread_zh"],
+                "kcn27": n_px,
                 "spread_hk": live["spread_hk"],
+                "spread_kn": live["spread_kn"],
                 "price_source": live["source"],
                 "quote_time_ny": live["quote_time_ny"],
                 "live_meta": live,
@@ -375,7 +370,17 @@ def get_latest_kc_curve_prices(
             try:
                 with open(cache_json) as f:
                     cached = json.load(f)
-                if "kcz26" in cached and "kch27" in cached and "kck27" in cached:
+                if "kch27" in cached and "kck27" in cached:
+                    h_px = float(cached["kch27"])
+                    k_px = float(cached["kck27"])
+                    n_px = float(
+                        cached.get("kcn27")
+                        or cached.get("live_meta", {}).get("kcn27", {}).get("price")
+                        or round(k_px - 4.20, 2)
+                    )
+                    cached["kcn27"] = n_px
+                    cached["spread_hk"] = round(h_px - k_px, 2)
+                    cached["spread_kn"] = round(k_px - n_px, 2)
                     cached["cqg_ok"] = False
                     cached["cqg_error"] = "CQG Desktop price fetch failed after 2 retries"
                     return cached
@@ -392,21 +397,21 @@ def get_latest_kc_curve_prices(
     # 4. Check local CSV raw curve
     if raw_path.exists():
         df = pd.read_csv(raw_path)
-        cols = ["KCZ26", "KCH27", "KCK27"]
+        cols = ["KCH27", "KCK27", "KCN27"]
         if all(c in df.columns for c in cols):
             valid = df.dropna(subset=cols)
             if len(valid) > 0:
                 last_row = valid.iloc[-1]
-                z_px = float(last_row["KCZ26"])
                 h_px = float(last_row["KCH27"])
                 k_px = float(last_row["KCK27"])
+                n_px = float(last_row["KCN27"])
                 dt_str = str(last_row["trade_date"])
                 res = {
-                    "kcz26": z_px,
                     "kch27": h_px,
                     "kck27": k_px,
-                    "spread_zh": round(z_px - h_px, 2),
+                    "kcn27": n_px,
                     "spread_hk": round(h_px - k_px, 2),
+                    "spread_kn": round(k_px - n_px, 2),
                     "price_source": f"Settlement Settle ({dt_str})",
                     "quote_time_ny": f"{dt_str} Close",
                     "trade_date": dt_str,
@@ -418,15 +423,15 @@ def get_latest_kc_curve_prices(
                 return res
 
     # 5. Fallback defaults
-    z_fallback = 305.00
-    h_fallback = 292.25
-    k_fallback = 287.35
+    h_fallback = 276.20
+    k_fallback = 269.45
+    n_fallback = 265.00
     return {
-        "kcz26": z_fallback,
         "kch27": h_fallback,
         "kck27": k_fallback,
-        "spread_zh": round(z_fallback - h_fallback, 2),
+        "kcn27": n_fallback,
         "spread_hk": round(h_fallback - k_fallback, 2),
+        "spread_kn": round(k_fallback - n_fallback, 2),
         "price_source": "Baseline Default",
         "quote_time_ny": "N/A",
         "cqg_ok": not cqg_failed,

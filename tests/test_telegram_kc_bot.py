@@ -44,16 +44,17 @@ def test_is_market_open_kc_bot():
 
 def test_format_telegram_html_clean_structure():
     sample_data = {
-        "kcz26_price": 305.00,
-        "kch27_price": 292.25,
-        "kck27_price": 287.35,
-        "spread_zh_cents": 12.75,
-        "spread_hk_cents": 4.90,
-        "price_source": "Live Market (ICE / Yahoo · 08:30 ET)",
+        "kch27_price": 276.20,
+        "kck27_price": 269.45,
+        "kcn27_price": 265.00,
+        "spread_hk_cents": 6.75,
+        "spread_kn_cents": 4.45,
+        "price_source": "Live Market (CQG Desktop · 08:30 ET)",
         "certified_stocks_bags": 239748,
         "certified_stock_delta_bags": 4847,
         "pending_grading_bags": 18016,
         "pending_delta_bags": -8787,
+        "pipeline_delta_bags": -3940,
         "passed_today_bags": 7932,
         "failed_today_bags": 855,
         "total_graded_today_bags": 8787,
@@ -66,23 +67,23 @@ def test_format_telegram_html_clean_structure():
 
     html = format_telegram_html(sample_data)
 
-    # Must contain prices and both spreads (with H27 Focus and Z26/K27 Ref)
-    assert "KCH27 (Mar 27): <code>292.25¢</code>" in html
-    assert "KCZ26 (Dec 26) [Ref]: <code>305.00¢</code>" in html
-    assert "KCK27 (May 27) [Ref]: <code>287.35¢</code>" in html
-    assert "<b>Z26 / H27 Spread:</b> <code>+12.75¢</code>" in html
-    assert "<b>H27 / K27 Spread:</b> <code>+4.90¢</code>" in html
+    # Option B: H27 focus, K27 & N27 ref, H/K & K/N spreads, no Z26
+    assert "<b>H27: <code>276.20¢</code></b>" in html
+    assert "H/K <code>+6.75</code> · K/N <code>+4.45</code>" in html
+    assert "Ref: K27 <code>269.45</code> · N27 <code>265.00</code>" in html
+    assert "Z26" not in html
 
-    # Must contain physical certified inventory
-    assert "Certified Stocks: <code>239,748 bags</code> (+4,847)" in html
-    assert "Pending for Grading: <code>18,016 bags</code> (-8,787)" in html
-    assert "Grading Pass Rate (7d): <code>65.3%</code> (<code>+11.2%</code>)" in html
-    assert "Total Pipeline: <code>257,764 bags</code>" in html
+    # Lean ICE Inventory with report date & net pipeline delta
+    assert "<b>ICE Inventory (Oct 21)</b>" in html
+    assert "Cert: <code>239,748</code> (+4,847)" in html
+    assert "Pend: <code>18,016</code> (-8,787)" in html
+    assert "Pipe: <code>257,764</code> (-3,940)" in html
+    assert "7d Pass: <code>65.3%</code> (+11.2%)" in html
+    assert "Graded: <code>8,787</code> (7,932✓ / 855✗ · 90.3%)" in html
 
     # Header check
-    assert "<b>KC Monitor</b>" in html
+    assert "☕ <b>KC</b>" in html
     assert "Source:" not in html
-    assert "As-of Report:" not in html
 
     # Must NOT contain trading positions, strategy milestones, or status
     assert "HOLD_POSITION" not in html

@@ -35,41 +35,45 @@ def record_cqg_intraday_snapshot(data: dict, csv_path: Path | None = None) -> Pa
 
     Parameters
     ----------
-    data : dict containing kcz26_price, kch27_price, kck27_price, spread_zh_cents, spread_hk_cents
+    data : dict containing kch27_price, kck27_price, kcn27_price, spread_hk_cents, spread_kn_cents
     """
     path = csv_path or get_default_intraday_csv()
     now_ny = datetime.now(NY_TZ)
     bucket_dt = snap_to_5min(now_ny)
     bucket_str = bucket_dt.strftime("%Y-%m-%d %H:%M")
 
-    kcz26 = float(data.get("kcz26_price", 0.0))
     kch27 = float(data.get("kch27_price", 0.0))
     kck27 = float(data.get("kck27_price", 0.0))
-    spread_zh = float(data.get("spread_zh_cents", round(kcz26 - kch27, 2)))
+    kcn27 = float(data.get("kcn27_price", round(kck27 - 4.20, 2)))
     spread_hk = float(data.get("spread_hk_cents", round(kch27 - kck27, 2)))
+    spread_kn = float(data.get("spread_kn_cents", round(kck27 - kcn27, 2)))
 
     new_row = {
         "datetime_ny": bucket_str,
         "timestamp": int(bucket_dt.timestamp()),
-        "kcz26": round(kcz26, 2),
         "kch27": round(kch27, 2),
         "kck27": round(kck27, 2),
-        "spread_zh": round(spread_zh, 2),
+        "kcn27": round(kcn27, 2),
         "spread_hk": round(spread_hk, 2),
+        "spread_kn": round(spread_kn, 2),
     }
 
     if path.exists() and path.stat().st_size > 0:
         try:
             df = pd.read_csv(path)
+            for col in ["kch27", "kck27", "kcn27", "spread_hk", "spread_kn"]:
+                if col not in df.columns:
+                    df[col] = pd.NA
             # Upsert row by datetime_ny
             if bucket_str in df["datetime_ny"].values:
-                df.loc[df["datetime_ny"] == bucket_str, ["kcz26", "kch27", "kck27", "spread_zh", "spread_hk"]] = [
-                    new_row["kcz26"], new_row["kch27"], new_row["kck27"], new_row["spread_zh"], new_row["spread_hk"]
+                df.loc[df["datetime_ny"] == bucket_str, ["kch27", "kck27", "kcn27", "spread_hk", "spread_kn"]] = [
+                    new_row["kch27"], new_row["kck27"], new_row["kcn27"], new_row["spread_hk"], new_row["spread_kn"]
                 ]
             else:
                 df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
-            # Sort by datetime and keep today's session (or last 288 5-min bars = 24h)
-            df = df.sort_values("datetime_ny").tail(288)
+            # Sort by datetime and keep last 288 5-min bars = 24h
+            keep_cols = ["datetime_ny", "timestamp", "kch27", "kck27", "kcn27", "spread_hk", "spread_kn"]
+            df = df[keep_cols].sort_values("datetime_ny").tail(288)
             df.to_csv(path, index=False)
             return path
         except Exception as e:
@@ -248,7 +252,7 @@ def generate_intraday_5m_chart(
                 df_day.set_index("dt")
                 .resample(f"{interval_minutes}min")
                 .last()
-                .dropna(subset=["kcz26"])
+                .dropna(subset=["kch27"])
                 .reset_index()
             )
             # Ensure the very latest raw tick is included so live price is always current
@@ -259,6 +263,16 @@ def generate_intraday_5m_chart(
 
         if len(df) == 0:
             return None
+
+        has_n = "kcn27" in df.columns and df["kcn27"].notna().any()
+        has_kn = "spread_kn" in df.columns and df["spread_kn"].notna().any()
+        if has_n:
+            df["kcn27"] = df["kcn27"].ffill().bfill()
+        if has_kn:
+            df["spread_kn"] = df["spread_kn"].ffill().bfill()
+        elif has_n:
+            df["spread_kn"] = (df["kck27"] - df["kcn27"]).round(2)
+            has_kn = True
 
         # Resolve previous day high/low specifically for this target trading date!
         pdh = prev_day_high
@@ -290,11 +304,11 @@ def generate_intraday_5m_chart(
         ax2.set_facecolor(panel_color)
 
         # Color palette
-        c_z = "#00e5ff"  # Cyan for KCZ26
-        c_h = "#ffab00"  # Amber for KCH27
-        c_k = "#b388ff"  # Lavender for KCK27
-        c_zh = "#00e676"  # Emerald for Z/H
-        c_hk = "#2979ff"  # Royal Blue for H/K
+        c_h = "#ffab00"  # Amber for KCH27 (Focus)
+        c_k = "#b388ff"  # Lavender for KCK27 (Ref)
+        c_n = "#00e5ff"  # Cyan for KCN27 (Ref)
+        c_hk = "#00e676"  # Emerald for H/K
+        c_kn = "#2979ff"  # Royal Blue for K/N
 
         # --- SUBPLOT 1: Outrights & Previous Day High/Low ---
         # Previous Day High / Low lines for primary contract (KCH27)
@@ -343,27 +357,28 @@ def generate_intraday_5m_chart(
                 x_smooth = np.linspace(x_pts[0], x_pts[-1], 250)
                 x_smooth_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in x_smooth]
 
-                y_smooth_z = PchipInterpolator(x_pts, df["kcz26"])(x_smooth)
                 y_smooth_h = PchipInterpolator(x_pts, df["kch27"])(x_smooth)
                 y_smooth_k = PchipInterpolator(x_pts, df["kck27"])(x_smooth)
 
                 # Primary Focus: KCH27 (Bold, prominent amber line, higher zorder)
                 ax1.plot(x_smooth_dt, y_smooth_h, color=c_h, linewidth=3.0, label="KCH27 (Mar 27) · Focus", zorder=5)
-                # Reference Curves: KCZ26 & KCK27 (Thinner dashed lines)
-                ax1.plot(x_smooth_dt, y_smooth_z, color=c_z, linewidth=1.6, linestyle="--", alpha=0.75, label="KCZ26 (Dec 26) · Ref", zorder=3)
+                # Reference Curves: KCK27 & KCN27 (Thinner dashed lines)
                 ax1.plot(x_smooth_dt, y_smooth_k, color=c_k, linewidth=1.6, linestyle="--", alpha=0.75, label="KCK27 (May 27) · Ref", zorder=3)
-
-                # Overlay 15-min interval markers
                 ax1.scatter(df["dt"], df["kch27"], color=c_h, s=36, zorder=6, alpha=1.0)
-                ax1.scatter(df["dt"], df["kcz26"], color=c_z, s=14, zorder=4, alpha=0.65)
                 ax1.scatter(df["dt"], df["kck27"], color=c_k, s=14, zorder=4, alpha=0.65)
+
+                if has_n:
+                    y_smooth_n = PchipInterpolator(x_pts, df["kcn27"])(x_smooth)
+                    ax1.plot(x_smooth_dt, y_smooth_n, color=c_n, linewidth=1.6, linestyle="--", alpha=0.75, label="KCN27 (Jul 27) · Ref", zorder=3)
+                    ax1.scatter(df["dt"], df["kcn27"], color=c_n, s=14, zorder=4, alpha=0.65)
             except Exception:
                 can_smooth = False
 
         if not can_smooth:
             ax1.plot(df["dt"], df["kch27"], color=c_h, linewidth=3.0, label="KCH27 (Mar 27) · Focus", marker="o", markersize=5, zorder=5)
-            ax1.plot(df["dt"], df["kcz26"], color=c_z, linewidth=1.6, linestyle="--", alpha=0.75, label="KCZ26 (Dec 26) · Ref", marker="o", markersize=3, zorder=3)
             ax1.plot(df["dt"], df["kck27"], color=c_k, linewidth=1.6, linestyle="--", alpha=0.75, label="KCK27 (May 27) · Ref", marker="o", markersize=3, zorder=3)
+            if has_n:
+                ax1.plot(df["dt"], df["kcn27"], color=c_n, linewidth=1.6, linestyle="--", alpha=0.75, label="KCN27 (Jul 27) · Ref", marker="o", markersize=3, zorder=3)
 
         # Annotate latest prices on ax1
         latest = df.iloc[-1]
@@ -376,14 +391,6 @@ def generate_intraday_5m_chart(
             bbox=dict(boxstyle="round,pad=0.35", fc="#1b2230", ec=c_h, lw=1.5, alpha=0.95)
         )
         ax1.annotate(
-            f"KCZ26: {latest['kcz26']:.2f}¢ (Ref)",
-            xy=(latest["dt"], latest["kcz26"]),
-            xytext=(10, 0), textcoords="offset points",
-            color=c_z, fontweight="normal", fontsize=8.5,
-            va="center",
-            bbox=dict(boxstyle="round,pad=0.2", fc=bg_color, ec=c_z, lw=0.8, alpha=0.8)
-        )
-        ax1.annotate(
             f"KCK27: {latest['kck27']:.2f}¢ (Ref)",
             xy=(latest["dt"], latest["kck27"]),
             xytext=(10, 0), textcoords="offset points",
@@ -391,6 +398,15 @@ def generate_intraday_5m_chart(
             va="center",
             bbox=dict(boxstyle="round,pad=0.2", fc=bg_color, ec=c_k, lw=0.8, alpha=0.8)
         )
+        if has_n:
+            ax1.annotate(
+                f"KCN27: {latest['kcn27']:.2f}¢ (Ref)",
+                xy=(latest["dt"], latest["kcn27"]),
+                xytext=(10, 0), textcoords="offset points",
+                color=c_n, fontweight="normal", fontsize=8.5,
+                va="center",
+                bbox=dict(boxstyle="round,pad=0.2", fc=bg_color, ec=c_n, lw=0.8, alpha=0.8)
+            )
 
         # Check range cut-through status against KCH27
         if pdh is not None and pdl is not None and pdh > 0 and pdl > 0:
@@ -426,45 +442,38 @@ def generate_intraday_5m_chart(
         except Exception:
             date_title_str = target_date_str
         ax1.set_title(
-            f"KC Coffee 'C' · KCH27 Price Range Tracker (Z26 & K27 Ref) · Daily {interval_minutes}m ({date_title_str})",
+            f"KC Coffee 'C' · KCH27 Price Range Tracker (K27 & N27 Ref) · Daily {interval_minutes}m ({date_title_str})",
             fontsize=12.5, fontweight="bold", color="#ffffff", pad=12
         )
 
-        # --- SUBPLOT 2: Spreads ---
+        # --- SUBPLOT 2: Spreads (H/K & K/N) ---
         if can_smooth:
             try:
                 from scipy.interpolate import PchipInterpolator
-                y_smooth_zh = PchipInterpolator(x_pts, df["spread_zh"])(x_smooth)
                 y_smooth_hk = PchipInterpolator(x_pts, df["spread_hk"])(x_smooth)
+                ax2.plot(x_smooth_dt, y_smooth_hk, color=c_hk, linewidth=2.4, label="H27 / K27 Spread", zorder=3)
+                ax2.scatter(df["dt"], df["spread_hk"], color=c_hk, s=24, marker="s", zorder=4, alpha=0.95)
+                ax2.fill_between(x_smooth_dt, y_smooth_hk, 0, color=c_hk, alpha=0.10)
 
-                ax2.plot(x_smooth_dt, y_smooth_zh, color=c_zh, linewidth=2.4, label="Z26 / H27 Spread", zorder=3)
-                ax2.plot(x_smooth_dt, y_smooth_hk, color=c_hk, linewidth=2.0, label="H27 / K27 Spread", zorder=3)
-                ax2.scatter(df["dt"], df["spread_zh"], color=c_zh, s=24, marker="s", zorder=4, alpha=0.95)
-                ax2.scatter(df["dt"], df["spread_hk"], color=c_hk, s=20, marker="^", zorder=4, alpha=0.95)
-
-                ax2.fill_between(x_smooth_dt, y_smooth_zh, 0, color=c_zh, alpha=0.10)
-                ax2.fill_between(x_smooth_dt, y_smooth_hk, 0, color=c_hk, alpha=0.08)
+                if has_kn:
+                    y_smooth_kn = PchipInterpolator(x_pts, df["spread_kn"])(x_smooth)
+                    ax2.plot(x_smooth_dt, y_smooth_kn, color=c_kn, linewidth=2.0, label="K27 / N27 Spread", zorder=3)
+                    ax2.scatter(df["dt"], df["spread_kn"], color=c_kn, s=20, marker="^", zorder=4, alpha=0.95)
+                    ax2.fill_between(x_smooth_dt, y_smooth_kn, 0, color=c_kn, alpha=0.08)
             except Exception:
                 can_smooth = False
 
         if not can_smooth:
-            ax2.plot(df["dt"], df["spread_zh"], color=c_zh, linewidth=2.4, label="Z26 / H27 Spread", marker="s", markersize=4)
-            ax2.plot(df["dt"], df["spread_hk"], color=c_hk, linewidth=2.0, label="H27 / K27 Spread", marker="^", markersize=4)
-            ax2.fill_between(df["dt"], df["spread_zh"], 0, color=c_zh, alpha=0.10)
-            ax2.fill_between(df["dt"], df["spread_hk"], 0, color=c_hk, alpha=0.08)
+            ax2.plot(df["dt"], df["spread_hk"], color=c_hk, linewidth=2.4, label="H27 / K27 Spread", marker="s", markersize=4)
+            ax2.fill_between(df["dt"], df["spread_hk"], 0, color=c_hk, alpha=0.10)
+            if has_kn:
+                ax2.plot(df["dt"], df["spread_kn"], color=c_kn, linewidth=2.0, label="K27 / N27 Spread", marker="^", markersize=4)
+                ax2.fill_between(df["dt"], df["spread_kn"], 0, color=c_kn, alpha=0.08)
 
         # Zero reference line
         ax2.axhline(0, color="#78909c", linestyle=":", linewidth=1.0, alpha=0.8)
 
-        # Annotate latest spread on ax2
-        ax2.annotate(
-            f"Z/H: {latest['spread_zh']:+.2f}¢",
-            xy=(latest["dt"], latest["spread_zh"]),
-            xytext=(10, 0), textcoords="offset points",
-            color=c_zh, fontweight="bold", fontsize=9.5,
-            va="center",
-            bbox=dict(boxstyle="round,pad=0.3", fc=bg_color, ec=c_zh, alpha=0.95)
-        )
+        # Annotate latest spreads on ax2
         ax2.annotate(
             f"H/K: {latest['spread_hk']:+.2f}¢",
             xy=(latest["dt"], latest["spread_hk"]),
@@ -473,6 +482,15 @@ def generate_intraday_5m_chart(
             va="center",
             bbox=dict(boxstyle="round,pad=0.3", fc=bg_color, ec=c_hk, alpha=0.95)
         )
+        if has_kn:
+            ax2.annotate(
+                f"K/N: {latest['spread_kn']:+.2f}¢",
+                xy=(latest["dt"], latest["spread_kn"]),
+                xytext=(10, 0), textcoords="offset points",
+                color=c_kn, fontweight="bold", fontsize=9.5,
+                va="center",
+                bbox=dict(boxstyle="round,pad=0.3", fc=bg_color, ec=c_kn, alpha=0.95)
+            )
 
         ax2.set_ylabel("Spread (¢/lb)", fontsize=10.5, color="#e0e0e0", labelpad=8)
         ax2.grid(True, color=grid_color, linestyle="--", linewidth=0.7, alpha=0.8)

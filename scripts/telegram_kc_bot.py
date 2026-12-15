@@ -83,61 +83,60 @@ def is_market_open(dt_ny: datetime | None = None) -> tuple[bool, str]:
 
 
 def format_telegram_html(data: dict, is_forced: bool = False) -> str:
-    """Format market prices, spreads, and certified inventory as clean Telegram HTML."""
+    """Format market prices (H27, K27, N27), spreads (H/K, K/N), and certified inventory as lean Telegram HTML."""
     now_ny = datetime.now(NY_TZ)
-    time_str = now_ny.strftime("%b %d, %Y · %H:%M ET")
-    quote_time = data.get("quote_time_ny") or now_ny.strftime("%H:%M:%S ET")
-    dur_ms = data.get("fetch_duration_ms")
-    dur_str = f" <i>({dur_ms}ms)</i>" if dur_ms is not None else ""
-
-    banner = (
-        "☕ <b>KC Monitor</b>\n"
-        f"<i>{time_str}</i> {'(Ad-hoc)' if is_forced else ''}\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-    )
+    time_str = now_ny.strftime("%b %d, %H:%M ET")
+    ad_hoc = " · Ad-hoc" if is_forced else ""
 
     cqg_ok = data.get("cqg_ok", True)
-    status_line = (
-        f"⚠️ <b>CQG Status:</b> <code>{data.get('cqg_error', 'Unavailable after 2 retries')} (Showing last cached CQG price)</code>\n"
+    warn_line = (
+        "\n⚠️ <i>CQG offline (2 retries) — cached price</i>"
         if not cqg_ok else ""
     )
 
-    prices_section = (
-        f"📊 <b>KC Futures Prices (H27 Focus):</b>\n"
-        f"{status_line}"
-        f"• <b>⭐ KCH27 (Mar 27): <code>{data['kch27_price']:.2f}¢</code></b>\n"
-        f"• KCZ26 (Dec 26) [Ref]: <code>{data['kcz26_price']:.2f}¢</code>\n"
-        f"• KCK27 (May 27) [Ref]: <code>{data['kck27_price']:.2f}¢</code>\n"
-        f"• <b>Last Price Update:</b> <code>{quote_time}</code>{dur_str}\n\n"
+    header = f"☕ <b>KC</b> · {time_str}{ad_hoc}{warn_line}\n\n"
+
+    prices_block = (
+        f"⭐ <b>H27: <code>{data['kch27_price']:.2f}¢</code></b>  |  "
+        f"H/K <code>{data['spread_hk_cents']:+.2f}</code> · K/N <code>{data['spread_kn_cents']:+.2f}</code>\n"
+        f"Ref: K27 <code>{data['kck27_price']:.2f}</code> · N27 <code>{data['kcn27_price']:.2f}</code>\n\n"
     )
 
-    spreads_section = (
-        f"📈 <b>Calendar Spreads:</b>\n"
-        f"• <b>Z26 / H27 Spread:</b> <code>{data['spread_zh_cents']:+.2f}¢</code>\n"
-        f"• <b>H27 / K27 Spread:</b> <code>{data['spread_hk_cents']:+.2f}¢</code>\n\n"
-    )
+    # Format ICE report date badge (e.g. "2026-12-14" -> "Dec 14")
+    as_of_raw = data.get("as_of_report_date", "")
+    try:
+        report_badge = datetime.strptime(str(as_of_raw), "%Y-%m-%d").strftime("%b %d")
+    except Exception:
+        report_badge = str(as_of_raw) if as_of_raw else "N/A"
+
+    cert_delta = data["certified_stock_delta_bags"]
+    pend_delta = data["pending_delta_bags"]
+    pipe_delta = data.get("pipeline_delta_bags", cert_delta + pend_delta)
 
     if data.get("total_graded_today_bags", 0) > 0:
-        graded_str = f"<code>{data['total_graded_today_bags']:,} bags</code> ({data['passed_today_bags']:,} passed / {data['failed_today_bags']:,} failed · {data['pass_rate_today']:.1f}% pass)"
+        graded_line = (
+            f"• Graded: <code>{data['total_graded_today_bags']:,}</code> "
+            f"({data['passed_today_bags']:,}✓ / {data['failed_today_bags']:,}✗ · {data['pass_rate_today']:.1f}%)"
+        )
     else:
         last_dt = data.get("last_grading_date", "N/A")
         last_rate = data.get("last_grading_rate", 0.0)
-        graded_str = f"<code>0 bags</code> <i>(Last session {last_dt}: {last_rate:.0f}% pass)</i>"
+        graded_line = f"• Graded: <code>0</code> <i>(last {last_dt}: {last_rate:.0f}%)</i>"
 
-    inventory_section = (
-        f"📦 <b>Physical Certified Inventory:</b>\n"
-        f"• Certified Stocks: <code>{data['certified_stocks_bags']:,} bags</code> ({data['certified_stock_delta_bags']:+,})\n"
-        f"• Pending for Grading: <code>{data['pending_grading_bags']:,} bags</code> ({data['pending_delta_bags']:+,})\n"
-        f"• Graded Today: {graded_str}\n"
-        f"• Grading Pass Rate (7d): <code>{data.get('pass_rate_7d', 0.0):.1f}%</code> (<code>{data.get('pass_rate_7d_delta', 0.0):+.1f}%</code>)\n"
-        f"• Total Pipeline: <code>{data['total_pipeline_bags']:,} bags</code>"
+    inventory_block = (
+        f"📦 <b>ICE Inventory ({report_badge})</b>\n"
+        f"• Cert: <code>{data['certified_stocks_bags']:,}</code> ({cert_delta:+,}) · "
+        f"Pend: <code>{data['pending_grading_bags']:,}</code> ({pend_delta:+,})\n"
+        f"• Pipe: <code>{data['total_pipeline_bags']:,}</code> ({pipe_delta:+,}) · "
+        f"7d Pass: <code>{data.get('pass_rate_7d', 0.0):.1f}%</code> ({data.get('pass_rate_7d_delta', 0.0):+.1f}%)\n"
+        f"{graded_line}"
     )
 
-    return banner + prices_section + spreads_section + inventory_section
+    return header + prices_block + inventory_block
 
 
-def run_telegram_update(force: bool = False, z_price: float | None = None,
-                        h_price: float | None = None, k_price: float | None = None,
+def run_telegram_update(force: bool = False, h_price: float | None = None,
+                        k_price: float | None = None, n_price: float | None = None,
                         no_download: bool = False, prefer_live: bool = True,
                         samples: int = 1, sample_interval: int = 300) -> tuple[bool, str]:
     """Execute monitor check, record 5m intraday snapshot, generate chart, and dispatch to Telegram."""
@@ -164,9 +163,9 @@ def run_telegram_update(force: bool = False, z_price: float | None = None,
         t_start = time.time()
         prices = get_latest_kc_curve_prices(
             raw_file=raw_curve_file,
-            z_override=z_price,
             h_override=h_price,
             k_override=k_price,
+            n_override=n_price,
             prefer_live=prefer_live
         )
         fetch_dur_ms = int((time.time() - t_start) * 1000)
@@ -205,8 +204,8 @@ def run_telegram_update(force: bool = False, z_price: float | None = None,
             "telegram_sent": success,
             "telegram_result": res_str,
             "chart_attached": bool(chart_path and chart_path.exists()),
-            "spread_zh_cents": result["spread_zh_cents"],
-            "spread_hk_cents": result["spread_hk_cents"]
+            "spread_hk_cents": result["spread_hk_cents"],
+            "spread_kn_cents": result["spread_kn_cents"]
         }
         f.write(json.dumps(log_entry) + "\n")
 
@@ -249,18 +248,18 @@ def set_bot_paused(paused: bool, state_file: Path | None = None) -> dict:
 
 
 def build_runner_control_keyboard(paused: bool = False) -> dict:
-    """Build inline Telegram button to pause or reactivate the runner."""
+    """Build compact inline Telegram buttons to pause/resume or refresh."""
     if paused:
         return {
             "inline_keyboard": [[
-                {"text": "▶️ Reactivate Runner (/resume)", "callback_data": "ctrl:resume"},
-                {"text": "📊 Send Snapshot Now (/now)", "callback_data": "ctrl:now"},
+                {"text": "▶️ Resume", "callback_data": "ctrl:resume"},
+                {"text": "🔄 Refresh", "callback_data": "ctrl:now"},
             ]]
         }
     return {
         "inline_keyboard": [[
-            {"text": "⏸️ Pause Runner (/pause)", "callback_data": "ctrl:pause"},
-            {"text": "📊 Refresh Now (/now)", "callback_data": "ctrl:now"},
+            {"text": "⏸️ Pause", "callback_data": "ctrl:pause"},
+            {"text": "🔄 Refresh", "callback_data": "ctrl:now"},
         ]]
     }
 
@@ -422,9 +421,9 @@ def main():
     ap.add_argument("--force", action="store_true", help="Force send message even if market is closed")
     ap.add_argument("--daemon", action="store_true", help="Run continuously in background, checking every 15 minutes")
     ap.add_argument("--interval", type=int, default=900, help="Check interval in seconds for daemon (default: 900 [15 mins])")
-    ap.add_argument("--z-price", type=float, help="Override KCZ26 price in cents/lb")
     ap.add_argument("--h-price", type=float, help="Override KCH27 price in cents/lb")
     ap.add_argument("--k-price", type=float, help="Override KCK27 price in cents/lb")
+    ap.add_argument("--n-price", type=float, help="Override KCN27 price in cents/lb")
     ap.add_argument("--settle-only", action="store_true", help="Use official daily settle instead of live intraday quote")
     ap.add_argument("--no-download", action="store_true", help="Skip ICE report download")
     ap.add_argument("--samples", type=int, default=1, help="Number of samples to record in this run (default: 1)")
@@ -437,8 +436,8 @@ def main():
         test_msg = (
             "🤖 <b>KCquant Coffee Market Bot Initialized!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "✅ Tracking: <b>KC Futures (Z26, H27, K27)</b>\n"
-            "📈 Spreads: <b>Z/H & H/K Calendar Spreads</b>\n"
+            "✅ Tracking: <b>KC Futures (H27, K27, N27)</b>\n"
+            "📈 Spreads: <b>H/K & K/N Calendar Spreads</b>\n"
             "📦 Inventory: <b>ICE Certified Warehouse & Grading Pass Rate</b>\n"
             f"📅 Time: {datetime.now(NY_TZ):%Y-%m-%d %H:%M:%S ET}"
         )
@@ -498,8 +497,8 @@ def main():
                     now_ny = datetime.now(NY_TZ)
                     print(f"[{now_ny:%H:%M:%S ET}] Immediate update requested from Telegram...", flush=True)
                     ok, res = run_telegram_update(
-                        force=True, z_price=args.z_price,
-                        h_price=args.h_price, k_price=args.k_price,
+                        force=True, h_price=args.h_price,
+                        k_price=args.k_price, n_price=args.n_price,
                         no_download=args.no_download,
                         prefer_live=not args.settle_only,
                         samples=args.samples,
@@ -519,8 +518,8 @@ def main():
                         if is_open or args.force:
                             print(f"[{now_ny:%H:%M:%S ET}] Market is open. Running {args.interval // 60}-min update...", flush=True)
                             ok, res = run_telegram_update(
-                                force=args.force, z_price=args.z_price,
-                                h_price=args.h_price, k_price=args.k_price,
+                                force=args.force, h_price=args.h_price,
+                                k_price=args.k_price, n_price=args.n_price,
                                 no_download=args.no_download,
                                 prefer_live=not args.settle_only,
                                 samples=args.samples,
@@ -554,8 +553,8 @@ def main():
         print("[*] Notice: Runner is currently PAUSED via Telegram (use /resume in Telegram or --force).")
         sys.exit(0)
     ok, res = run_telegram_update(
-        force=args.force, z_price=args.z_price,
-        h_price=args.h_price, k_price=args.k_price,
+        force=args.force, h_price=args.h_price,
+        k_price=args.k_price, n_price=args.n_price,
         no_download=args.no_download,
         prefer_live=not args.settle_only,
         samples=args.samples,

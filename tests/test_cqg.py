@@ -84,18 +84,6 @@ def test_quotes_returns_none_when_cqg_unconfigured(monkeypatch):
 
 def test_quotes_prioritizes_cqg_when_available():
     mock_cqg_data = {
-        "KCZ26": {
-            "contract": "KCZ26",
-            "cqg_symbol": "KCEZ26",
-            "price": 305.25,
-            "prev_close": 303.00,
-            "high": 306.00,
-            "low": 304.00,
-            "volume": 2500,
-            "datetime_ny": "2026-10-22 09:30 ET",
-            "time_str": "09:30 ET",
-            "source": "Live Market (CQG Desktop · 09:30 ET)",
-        },
         "KCH27": {
             "contract": "KCH27",
             "cqg_symbol": "KCEH27",
@@ -119,15 +107,27 @@ def test_quotes_prioritizes_cqg_when_available():
             "datetime_ny": "2026-10-22 09:30 ET",
             "time_str": "09:30 ET",
             "source": "Live Market (CQG Desktop · 09:30 ET)",
+        },
+        "KCN27": {
+            "contract": "KCN27",
+            "cqg_symbol": "KCEN27",
+            "price": 283.00,
+            "prev_close": 281.50,
+            "high": 284.00,
+            "low": 282.00,
+            "volume": 600,
+            "datetime_ny": "2026-10-22 09:30 ET",
+            "time_str": "09:30 ET",
+            "source": "Live Market (CQG Desktop · 09:30 ET)",
         }
     }
 
     with patch("kcquant.cqg.fetch_cqg_quotes", return_value=mock_cqg_data):
         curve = fetch_live_curve_quotes()
         assert curve is not None
-        assert curve["kcz26"]["price"] == 305.25
         assert curve["kch27"]["price"] == 292.00
         assert curve["kck27"]["price"] == 287.50
-        assert curve["spread_zh"] == 13.25
+        assert curve["kcn27"]["price"] == 283.00
         assert curve["spread_hk"] == 4.50
+        assert curve["spread_kn"] == 4.50
         assert "CQG Desktop" in curve["source"]

@@ -32,11 +32,11 @@ def test_snap_to_5min():
 def test_record_cqg_intraday_snapshot(tmp_path):
     csv_file = tmp_path / "test_intraday_5m.csv"
     data = {
-        "kcz26_price": 304.50,
         "kch27_price": 291.10,
         "kck27_price": 286.75,
-        "spread_zh_cents": 13.40,
+        "kcn27_price": 282.30,
         "spread_hk_cents": 4.35,
+        "spread_kn_cents": 4.45,
     }
 
     res_path = record_cqg_intraday_snapshot(data, csv_path=csv_file)
@@ -44,8 +44,10 @@ def test_record_cqg_intraday_snapshot(tmp_path):
 
     df = pd.read_csv(res_path)
     assert len(df) == 1
-    assert df["kcz26"].iloc[0] == 304.50
-    assert df["spread_zh"].iloc[0] == 13.40
+    assert df["kch27"].iloc[0] == 291.10
+    assert df["kcn27"].iloc[0] == 282.30
+    assert df["spread_hk"].iloc[0] == 4.35
+    assert df["spread_kn"].iloc[0] == 4.45
 
 
 def test_get_prev_day_range_fallback(tmp_path):

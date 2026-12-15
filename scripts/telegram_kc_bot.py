@@ -110,9 +110,9 @@ def format_telegram_html(data: dict, is_forced: bool = False) -> str:
             u = (sig or "").upper()
             if "NO FADE" in u:
                 return "⛔"
-            if "LONG FADE" in u or "SWING LONG" in u:
+            if "LONG FADE" in u or "SWING LONG" in u or "BUY H/K" in u:
                 return "🟢"
-            if "SHORT FADE" in u or "SWING SHORT" in u:
+            if "SHORT FADE" in u or "SWING SHORT" in u or "SELL H/K" in u:
                 return "🔴"
             if "WATCH" in u:
                 return "🟡"
@@ -156,7 +156,22 @@ def format_telegram_html(data: dict, is_forced: bool = False) -> str:
             d_parts.append(f"20D <code>{daily['sma_20']:.2f}</code>")
         daily_line = f"• Daily: {d_head}" + (" · " + " · ".join(d_parts) if d_parts else "")
 
-        mr_block = f"🎯 <b>Mean Reversion (H27)</b>\n{intra_line}\n{daily_line}\n\n"
+        hk_mr = mr.get("hk_spread") or {}
+        hk_line = ""
+        if hk_mr.get("z_score") is not None:
+            hk_sig = hk_mr.get("signal", "NEUTRAL")
+            hk_head = f"{_mr_emoji(hk_sig)} <code>{hk_sig}</code>"
+            hk_parts = [f"<code>{hk_mr['z_score']:+.1f}σ</code>"]
+            if hk_mr.get("mean_20") is not None:
+                hk_parts.append(f"20D <code>{hk_mr['mean_20']:+.2f}</code>")
+            hk_plan = hk_mr.get("plan")
+            if isinstance(hk_plan, dict) and hk_plan.get("actionable"):
+                hk_parts.append(f"Stop <code>{hk_plan['stop']:+.2f}</code> (<code>{hk_plan['rr']:.1f}R</code>)")
+            if hk_mr.get("inv_label"):
+                hk_parts.append(hk_mr["inv_label"])
+            hk_line = f"\n• H/K: {hk_head} · " + " · ".join(hk_parts)
+
+        mr_block = f"🎯 <b>Mean Reversion (H27)</b>\n{intra_line}\n{daily_line}{hk_line}\n\n"
 
     # Format ICE report date badge (e.g. "2026-12-14" -> "Dec 14")
     as_of_raw = data.get("as_of_report_date", "")
@@ -251,6 +266,8 @@ def run_telegram_update(force: bool = False, h_price: float | None = None,
             contract="KCH27",
             cqg_studies_15m=cqg_studies.get("intraday"),
             cqg_studies_daily=cqg_studies.get("daily"),
+            live_spread_hk=result.get("spread_hk_cents"),
+            inventory_data=result,
         )
         result["mean_reversion"] = mr_data
     except Exception as e:
@@ -322,6 +339,7 @@ def select_mr_priority_alert(
     now_utc: datetime | None = None,
     cooldown_15m_min: int = 60,
     cooldown_daily_min: int = 360,
+    cooldown_spread_min: int = 240,
 ) -> dict | None:
     """Return an actionable priority alert payload if a setup passes R:R + cooldown guardrails."""
     if not isinstance(mr_data, dict):
@@ -333,10 +351,12 @@ def select_mr_priority_alert(
 
     intra = mr_data.get("intraday") or {}
     daily = mr_data.get("daily") or {}
+    hk_spread = mr_data.get("hk_spread") or {}
 
     candidates = [
         ("15m", intra, cooldown_15m_min),
         ("daily", daily, cooldown_daily_min),
+        ("hk_spread", hk_spread, cooldown_spread_min),
     ]
     for tf, layer, cd_min in candidates:
         plan = layer.get("plan")
@@ -358,11 +378,12 @@ def select_mr_priority_alert(
             "timeframe": tf,
             "signal": layer.get("signal", f"{direction} FADE"),
             "score": layer.get("score", 0),
-            "max_score": layer.get("max_score", 4 if tf == "15m" else 3),
+            "max_score": layer.get("max_score", 4 if tf == "15m" else (3 if tf == "daily" else 2)),
             "plan": plan,
             "reasons": layer.get("reasons", []),
             "intraday": intra,
             "daily": daily,
+            "hk_spread": hk_spread,
         }
 
     return None
@@ -392,13 +413,14 @@ def record_mr_priority_alert(
 def format_mr_priority_alert_html(alert: dict, data: dict) -> str:
     """Format a high-signal priority Telegram HTML alert with Entry / Target / Stop / R:R."""
     tf = alert["timeframe"]
-    tf_label = "15m" if tf == "15m" else "Daily"
+    tf_label = "15m" if tf == "15m" else ("H/K Spread" if tf == "hk_spread" else "Daily")
     sig = alert["signal"]
     score = alert["score"]
     max_score = alert["max_score"]
     plan = alert["plan"]
     daily = alert.get("daily") or {}
     intra = alert.get("intraday") or {}
+    hk_spread = alert.get("hk_spread") or {}
 
     dir_icon = "🟢" if plan["direction"] == "LONG" else "🔴"
     header = f"🚨 <b>MR ENTRY ALERT · {dir_icon} {sig} ({score}/{max_score} · {tf_label})</b>\n\n"
@@ -407,10 +429,11 @@ def format_mr_priority_alert_html(alert: dict, data: dict) -> str:
         f"⭐ <b>H27: <code>{data.get('kch27_price', plan['entry']):.2f}¢</code></b>  |  "
         f"H/K <code>{data.get('spread_hk_cents', 0.0):+.2f}</code>\n"
     )
+    fmt = "+.2f" if tf == "hk_spread" else ".2f"
     plan_line = (
-        f"📐 <b>Plan:</b> Entry <code>{plan['entry']:.2f}</code> → "
-        f"Tgt <code>{plan['target']:.2f}</code> · "
-        f"Stop <code>{plan['stop']:.2f}</code> "
+        f"📐 <b>Plan:</b> Entry <code>{format(plan['entry'], fmt)}</code> → "
+        f"Tgt <code>{format(plan['target'], fmt)}</code> · "
+        f"Stop <code>{format(plan['stop'], fmt)}</code> "
         f"(<b><code>{plan['rr']:.1f}R</code></b>)\n"
     )
 
@@ -425,10 +448,16 @@ def format_mr_priority_alert_html(alert: dict, data: dict) -> str:
             reasons.append(f"{daily['dist_atr']:+.1f}×ATR")
     trig_line = f"📊 <b>Triggers:</b> {' · '.join(reasons)}\n" if reasons else ""
 
-    adx_txt = f" (ADX <code>{daily['adx_10']:.0f}</code>)" if daily.get("adx_10") is not None else ""
-    regime_line = f"🛡️ <b>Regime:</b> Daily {daily.get('regime', 'RANGE').title()}{adx_txt}"
-    if tf == "15m" and intra.get("anchor") is not None:
-        regime_line += f" · {intra.get('anchor_label', 'Mean')} <code>{intra['anchor']:.2f}</code>"
+    if tf == "hk_spread":
+        regime_line = (
+            f"📦 <b>Inventory Bias:</b> {hk_spread.get('inv_label', 'Cert Neutral')} · "
+            f"20D Mean <code>{hk_spread.get('mean_20', plan['target']):+.2f}</code>"
+        )
+    else:
+        adx_txt = f" (ADX <code>{daily['adx_10']:.0f}</code>)" if daily.get("adx_10") is not None else ""
+        regime_line = f"🛡️ <b>Regime:</b> Daily {daily.get('regime', 'RANGE').title()}{adx_txt}"
+        if tf == "15m" and intra.get("anchor") is not None:
+            regime_line += f" · {intra.get('anchor_label', 'Mean')} <code>{intra['anchor']:.2f}</code>"
 
     return header + price_line + plan_line + trig_line + regime_line
 

@@ -613,6 +613,227 @@ def build_mr_trade_plan(
 
 
 # ---------------------------------------------------------------------------
+# Layer 3: H/K Calendar Spread Mean Reversion (tied to ICE Inventory Bias)
+# ---------------------------------------------------------------------------
+
+def get_default_spread_history_csv() -> Path:
+    p = ROOT / "output" / "monitor" / "kc_daily_spread_hk.csv"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def update_daily_spread_history(
+    intraday_df: pd.DataFrame | None = None,
+    live_spread_hk: float | None = None,
+    spread_csv: Path | None = None,
+    today_str: str | None = None,
+) -> pd.DataFrame:
+    """Persist clean daily H27/K27 calendar spread closes (filtering DOM glitches)."""
+    path = spread_csv or get_default_spread_history_csv()
+    cols = ["date", "close", "high", "low"]
+
+    existing = pd.DataFrame(columns=cols)
+    if path.exists() and path.stat().st_size > 0:
+        try:
+            existing = pd.read_csv(path)
+            existing = existing[[c for c in cols if c in existing.columns]]
+        except Exception as e:
+            logger.warning(f"Could not read daily H/K spread CSV {path}: {e}")
+            existing = pd.DataFrame(columns=cols)
+
+    records: dict[str, dict] = {}
+    for _, row in existing.iterrows():
+        d = str(row["date"])[:10]
+        try:
+            c_val = float(row["close"])
+            if -25.0 <= c_val <= 35.0:
+                records[d] = {
+                    "date": d,
+                    "close": round(c_val, 2),
+                    "high": round(float(row.get("high", c_val)), 2),
+                    "low": round(float(row.get("low", c_val)), 2),
+                }
+        except (ValueError, TypeError):
+            continue
+
+    if intraday_df is not None and not intraday_df.empty and "datetime_ny" in intraday_df.columns and "spread_hk" in intraday_df.columns:
+        tmp = intraday_df[["datetime_ny", "spread_hk"]].copy()
+        tmp["spread_hk"] = pd.to_numeric(tmp["spread_hk"], errors="coerce")
+        tmp = tmp.dropna(subset=["spread_hk"])
+        # Filter obvious single-tick DOM parse glitches (e.g. +77.75c)
+        tmp = tmp[(tmp["spread_hk"] >= -25.0) & (tmp["spread_hk"] <= 35.0)]
+        tmp["date"] = tmp["datetime_ny"].astype(str).str.slice(0, 10)
+        tmp = tmp.sort_values("datetime_ny")
+
+        for d, grp in tmp.groupby("date"):
+            vals = grp["spread_hk"].astype(float)
+            med = float(vals.median())
+            clean = vals[(vals - med).abs() <= 5.0]
+            if clean.empty:
+                continue
+            c_val = round(float(clean.iloc[-1]), 2)
+            h_val = round(float(clean.max()), 2)
+            l_val = round(float(clean.min()), 2)
+            if d in records:
+                records[d]["high"] = round(max(records[d]["high"], h_val), 2)
+                records[d]["low"] = round(min(records[d]["low"], l_val), 2)
+                records[d]["close"] = c_val
+            else:
+                records[d] = {"date": d, "close": c_val, "high": h_val, "low": l_val}
+
+    if live_spread_hk is not None and -25.0 <= float(live_spread_hk) <= 35.0:
+        t_date = today_str or datetime.now(NY_TZ).strftime("%Y-%m-%d")
+        lv = round(float(live_spread_hk), 2)
+        if t_date in records:
+            records[t_date]["high"] = round(max(records[t_date]["high"], lv), 2)
+            records[t_date]["low"] = round(min(records[t_date]["low"], lv), 2)
+            records[t_date]["close"] = lv
+        else:
+            records[t_date] = {"date": t_date, "close": lv, "high": lv, "low": lv}
+
+    if not records:
+        return pd.DataFrame(columns=cols)
+
+    out_df = pd.DataFrame(sorted(records.values(), key=lambda r: r["date"])).tail(120).reset_index(drop=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        out_df.to_csv(path, index=False)
+    except Exception as e:
+        logger.warning(f"Could not persist daily H/K spread CSV {path}: {e}")
+    return out_df
+
+
+def evaluate_hk_spread_mr(
+    spread_df: pd.DataFrame,
+    live_spread_hk: float | None = None,
+    inventory_data: dict | None = None,
+    min_rr: float = 1.5,
+) -> dict:
+    """Evaluate H27/K27 calendar spread mean reversion paired with ICE inventory bias."""
+    inv = inventory_data or {}
+    cert_delta = inv.get("certified_stock_delta_bags")
+    pipe_delta = inv.get("pipeline_delta_bags")
+
+    # ICE Coffee 'C' spread physics:
+    # Rising certified stocks ease front-month tightness -> bearish H/K (favors selling H/K spikes).
+    # Falling certified stocks tighten front-month supply -> bullish H/K (favors buying H/K dips).
+    inv_bias = "NEUTRAL"
+    inv_label = "Cert Neutral"
+    if cert_delta is not None:
+        cd = float(cert_delta)
+        pd_val = float(pipe_delta) if pipe_delta is not None else 0.0
+        if cd >= 2000 or (cd > 0 and pd_val > 0):
+            inv_bias = "BEAR_SPREAD"
+            inv_label = "Cert Bear"
+        elif cd <= -2000 or (cd < 0 and pd_val < 0):
+            inv_bias = "BULL_SPREAD"
+            inv_label = "Cert Bull"
+
+    empty = {
+        "signal": "NEUTRAL",
+        "direction": "NEUTRAL",
+        "score": 0,
+        "max_score": 2,
+        "spread_hk": round(float(live_spread_hk), 2) if live_spread_hk is not None else None,
+        "mean_20": None,
+        "std_20": None,
+        "z_score": None,
+        "inv_bias": inv_bias,
+        "inv_label": inv_label,
+        "bars_count": len(spread_df) if spread_df is not None else 0,
+        "target": None,
+        "plan": None,
+        "reasons": [],
+    }
+    if spread_df is None or spread_df.empty or "close" not in spread_df.columns:
+        return empty
+
+    closes = pd.to_numeric(spread_df["close"], errors="coerce").dropna().reset_index(drop=True)
+    if len(closes) < 8:
+        empty["bars_count"] = len(closes)
+        return empty
+
+    current_hk = round(float(live_spread_hk), 2) if (live_spread_hk is not None and -25.0 <= float(live_spread_hk) <= 35.0) else round(float(closes.iloc[-1]), 2)
+    window = closes.tail(20)
+    mean_20 = round(float(window.mean()), 2)
+    std_20 = round(float(window.std(ddof=0)), 2)
+
+    z_score = round((current_hk - mean_20) / std_20, 2) if std_20 >= 0.15 else 0.0
+
+    reasons: list[str] = []
+    direction = "NEUTRAL"
+    signal = "NEUTRAL"
+    score = 0
+
+    if z_score >= 1.5:
+        direction = "SHORT"
+        reasons.append(f"H/K {z_score:+.1f}σ")
+        score = 1
+        if inv_bias == "BEAR_SPREAD":
+            reasons.append("Cert Rising")
+            score += 1
+        if (z_score >= 1.8 and inv_bias == "BEAR_SPREAD") or z_score >= 2.2:
+            signal = "SELL H/K"
+            score = max(score, 2)
+        else:
+            signal = "WATCH SELL H/K"
+    elif z_score <= -1.5:
+        direction = "LONG"
+        reasons.append(f"H/K {z_score:+.1f}σ")
+        score = 1
+        if inv_bias == "BULL_SPREAD":
+            reasons.append("Cert Draining")
+            score += 1
+        if (z_score <= -1.8 and inv_bias == "BULL_SPREAD") or z_score <= -2.2:
+            signal = "BUY H/K"
+            score = max(score, 2)
+        else:
+            signal = "WATCH BUY H/K"
+
+    plan = None
+    if signal in ("BUY H/K", "SELL H/K"):
+        buf = max(0.75, round(std_20, 2))
+        stop = round(current_hk + buf, 2) if direction == "SHORT" else round(current_hk - buf, 2)
+        reward = round((current_hk - mean_20) if direction == "SHORT" else (mean_20 - current_hk), 2)
+        risk = round((stop - current_hk) if direction == "SHORT" else (current_hk - stop), 2)
+        rr = round(reward / risk, 2) if (risk > 0.05 and reward > 0) else 0.0
+        skip_reason = None
+        if reward < 0.35:
+            skip_reason = f"Too close to 20D mean ({reward:.2f}¢)"
+        elif rr < min_rr:
+            skip_reason = f"Low R:R ({rr:.1f}R < {min_rr:.1f}R)"
+        plan = {
+            "timeframe": "hk_spread",
+            "direction": direction,
+            "entry": current_hk,
+            "target": mean_20,
+            "stop": stop,
+            "reward_cents": max(0.0, reward),
+            "risk_cents": max(0.0, risk),
+            "rr": rr,
+            "actionable": skip_reason is None,
+            "skip_reason": skip_reason,
+        }
+
+    return {
+        "signal": signal,
+        "direction": direction,
+        "score": score,
+        "max_score": 2,
+        "spread_hk": current_hk,
+        "mean_20": mean_20,
+        "std_20": std_20,
+        "z_score": z_score,
+        "inv_bias": inv_bias,
+        "inv_label": inv_label,
+        "bars_count": len(closes),
+        "target": mean_20,
+        "plan": plan,
+        "reasons": reasons,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Unified Multi-Timeframe Entrypoint
 # ---------------------------------------------------------------------------
 
@@ -625,8 +846,11 @@ def evaluate_mean_reversion(
     cqg_studies_15m: dict | None = None,
     cqg_studies_daily: dict | None = None,
     min_rr: float = 1.5,
+    live_spread_hk: float | None = None,
+    inventory_data: dict | None = None,
+    spread_csv: Path | None = None,
 ) -> dict:
-    """Compute both Intraday 15m and Daily Swing Mean Reversion signals with R:R guardrails."""
+    """Compute Intraday 15m, Daily Swing, and H/K Spread Mean Reversion with R:R guardrails."""
     csv_path = intraday_csv or (ROOT / "output" / "monitor" / "kc_cqg_intraday_5m.csv")
     intraday_df = pd.DataFrame()
     if csv_path.exists() and csv_path.stat().st_size > 0:
@@ -641,6 +865,11 @@ def evaluate_mean_reversion(
         contract=contract,
         daily_csv=daily_csv,
     )
+    spread_df = update_daily_spread_history(
+        intraday_df=intraday_df,
+        live_spread_hk=live_spread_hk,
+        spread_csv=spread_csv,
+    )
 
     intraday = evaluate_intraday_mr(
         intraday_df=intraday_df,
@@ -653,6 +882,12 @@ def evaluate_mean_reversion(
         daily_df=daily_df,
         live_price=live_price,
         cqg_studies=cqg_studies_daily,
+    )
+    hk_spread = evaluate_hk_spread_mr(
+        spread_df=spread_df,
+        live_spread_hk=live_spread_hk,
+        inventory_data=inventory_data,
+        min_rr=min_rr,
     )
 
     # Attach execution plan (Entry / Target / Stop / R:R) when a fade signal triggers
@@ -694,6 +929,8 @@ def evaluate_mean_reversion(
         plan = daily.get("plan")
         rr_tag = f" · {plan['rr']:.1f}R" if (plan and plan.get("actionable")) else ""
         combined_badge = f"MR Daily: {daily['signal']} ({daily['score']}/3{rr_tag})"
+    elif hk_spread["signal"] in ("BUY H/K", "SELL H/K"):
+        combined_badge = f"MR Spread: {hk_spread['signal']} ({hk_spread['z_score']:+.1f}σ)"
     elif intraday["score"] == 2:
         combined_badge = f"MR 15m: {intraday['signal']} (2/4)"
     else:
@@ -705,5 +942,6 @@ def evaluate_mean_reversion(
     return {
         "intraday": intraday,
         "daily": daily,
+        "hk_spread": hk_spread,
         "combined_badge": combined_badge,
     }

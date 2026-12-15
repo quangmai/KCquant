@@ -317,7 +317,14 @@ def generate_intraday_5m_chart(
         x_min = t_first - timedelta(seconds=span_sec * 0.04)
         x_max = t_last + timedelta(seconds=span_sec * 0.24)
 
-        # --- SUBPLOT 1: Dedicated KCH27 Actionable Price Range ---
+        # --- SUBPLOT 1: KCH27 Actionable Range + Open-Aligned Locked-Span Dual Axis for KCK27 ---
+        c_k = "#ce93d8"  # Soft Lavender for KCK27 (Right Axis)
+        has_k = "kck27" in df.columns and df["kck27"].notna().any()
+        open_spread = (
+            float(df["kch27"].iloc[0]) - float(df["kck27"].dropna().iloc[0])
+            if has_k else 0.0
+        )
+
         p_date_badge = ""
         if p_date:
             try:
@@ -325,8 +332,11 @@ def generate_intraday_5m_chart(
             except Exception:
                 p_date_badge = f" {p_date}"
 
-        # Tightly zoom Y-axis around KCH27 + Prev Day levels (never squished by K27/N27)
+        # Tightly zoom Y-axis around KCH27 + Prev Day levels + open-aligned KCK27
         y_vals = [float(df["kch27"].min()), float(df["kch27"].max())]
+        if has_k:
+            k_aligned = df["kck27"].dropna().astype(float) + open_spread
+            y_vals.extend([float(k_aligned.min()), float(k_aligned.max())])
         if pdh and pdh > 0:
             y_vals.append(pdh)
         if pdl and pdl > 0:
@@ -335,7 +345,20 @@ def generate_intraday_5m_chart(
             y_vals.append(pdc)
         y_lo, y_hi = min(y_vals), max(y_vals)
         y_pad = max(0.75, (y_hi - y_lo) * 0.18)
-        ax1.set_ylim(y_lo - y_pad, y_hi + y_pad)
+        h_ymin, h_ymax = y_lo - y_pad, y_hi + y_pad
+        ax1.set_ylim(h_ymin, h_ymax)
+
+        # Right Y-axis for KCK27 with IDENTICAL cents/pixel scale, aligned at session open
+        ax1_r = None
+        if has_k:
+            ax1_r = ax1.twinx()
+            ax1_r.set_ylim(h_ymin - open_spread, h_ymax - open_spread)
+            ax1_r.set_ylabel("KCK27 Price (¢/lb) · Open-Aligned", fontsize=9.5, color=c_k, labelpad=8)
+            ax1_r.tick_params(axis="y", colors=c_k, labelsize=9)
+            ax1_r.spines["right"].set_color(c_k)
+            ax1_r.spines["right"].set_alpha(0.65)
+            for side in ("top", "bottom", "left"):
+                ax1_r.spines[side].set_visible(False)
 
         # Previous Day High / Low / Close reference levels with actionable distance tags
         if pdh is not None and pdl is not None and pdh > 0 and pdl > 0:
@@ -370,9 +393,10 @@ def generate_intraday_5m_chart(
                 zorder=4
             )
 
-        # Smooth KCH27 curve + subtle amber fill
+        # Smooth KCH27 (left) & KCK27 (right, open-aligned) curves
         x_pts = df["dt"].apply(lambda t: t.timestamp()).values
         can_smooth = len(x_pts) >= 4 and len(set(x_pts)) >= 4
+        h_line, k_line = None, None
         if can_smooth:
             try:
                 from scipy.interpolate import PchipInterpolator
@@ -380,15 +404,28 @@ def generate_intraday_5m_chart(
                 x_smooth_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in x_smooth]
                 y_smooth_h = PchipInterpolator(x_pts, df["kch27"])(x_smooth)
 
-                ax1.plot(x_smooth_dt, y_smooth_h, color=c_h, linewidth=2.8, label="KCH27 (Mar 27)", zorder=5)
-                ax1.fill_between(x_smooth_dt, y_smooth_h, y_lo - y_pad, color=c_h, alpha=0.07, zorder=2)
+                (h_line,) = ax1.plot(x_smooth_dt, y_smooth_h, color=c_h, linewidth=2.8, label="KCH27 (Left)", zorder=5)
+                ax1.fill_between(x_smooth_dt, y_smooth_h, h_ymin, color=c_h, alpha=0.06, zorder=2)
                 ax1.scatter(df["dt"], df["kch27"], color=c_h, s=28, zorder=6, edgecolors=bg_color, linewidths=0.6)
+
+                if has_k and ax1_r is not None:
+                    y_smooth_k = PchipInterpolator(x_pts, df["kck27"].ffill().bfill())(x_smooth)
+                    (k_line,) = ax1_r.plot(
+                        x_smooth_dt, y_smooth_k, color=c_k, linewidth=1.9, linestyle="--",
+                        alpha=0.90, label="KCK27 (Right · Open-Aligned)", zorder=4
+                    )
+                    ax1_r.scatter(df["dt"], df["kck27"], color=c_k, s=18, zorder=5, alpha=0.85)
             except Exception:
                 can_smooth = False
 
         if not can_smooth:
-            ax1.plot(df["dt"], df["kch27"], color=c_h, linewidth=2.8, label="KCH27 (Mar 27)", marker="o", markersize=5, zorder=5)
-            ax1.fill_between(df["dt"], df["kch27"], y_lo - y_pad, color=c_h, alpha=0.07, zorder=2)
+            (h_line,) = ax1.plot(df["dt"], df["kch27"], color=c_h, linewidth=2.8, label="KCH27 (Left)", marker="o", markersize=5, zorder=5)
+            ax1.fill_between(df["dt"], df["kch27"], h_ymin, color=c_h, alpha=0.06, zorder=2)
+            if has_k and ax1_r is not None:
+                (k_line,) = ax1_r.plot(
+                    df["dt"], df["kck27"], color=c_k, linewidth=1.9, linestyle="--",
+                    alpha=0.90, label="KCK27 (Right · Open-Aligned)", marker="o", markersize=3.5, zorder=4
+                )
 
         # Mark today's Session High (HOD) and Session Low (LOD) without colliding with left-edge PDH/PDL badges
         if len(df) >= 2:
@@ -418,15 +455,44 @@ def generate_intraday_5m_chart(
                     zorder=7
                 )
 
-        # Latest KCH27 live price pill (cleanly inside right margin)
+        # Latest KCH27 & KCK27 live price pills with automatic anti-collision vertical separation
+        h_dy, k_dy = 0, 0
+        if has_k and latest_k is not None:
+            k_on_h_axis = latest_k + open_spread
+            diff_cents = latest_h - k_on_h_axis
+            if abs(diff_cents) < (h_ymax - h_ymin) * 0.16:
+                if diff_cents >= 0:
+                    h_dy, k_dy = 11, -11
+                else:
+                    h_dy, k_dy = -11, 11
+
         ax1.annotate(
             f"H27  {latest_h:.2f}¢",
             xy=(latest["dt"], latest_h),
-            xytext=(10, 0), textcoords="offset points",
-            color=c_h, fontweight="bold", fontsize=10.5, va="center", ha="left",
-            bbox=dict(boxstyle="round,pad=0.32", fc="#1c2432", ec=c_h, lw=1.4, alpha=0.98),
+            xytext=(12, h_dy), textcoords="offset points",
+            color=c_h, fontweight="bold", fontsize=10.0, va="center", ha="left",
+            bbox=dict(boxstyle="round,pad=0.30", fc="#1c2432", ec=c_h, lw=1.4, alpha=0.98),
+            arrowprops=dict(arrowstyle="-", color=c_h, lw=0.8, alpha=0.7) if h_dy != 0 else None,
             zorder=8
         )
+        if has_k and latest_k is not None and ax1_r is not None:
+            ax1_r.annotate(
+                f"K27  {latest_k:.2f}¢",
+                xy=(latest["dt"], latest_k),
+                xytext=(12, k_dy), textcoords="offset points",
+                color=c_k, fontweight="bold", fontsize=9.2, va="center", ha="left",
+                bbox=dict(boxstyle="round,pad=0.25", fc="#18202c", ec=c_k, lw=1.1, alpha=0.95),
+                arrowprops=dict(arrowstyle="-", color=c_k, lw=0.8, alpha=0.7) if k_dy != 0 else None,
+                zorder=8
+            )
+
+        # Combined compact legend at lower right of Panel 1
+        handles = [l for l in (h_line, k_line) if l is not None]
+        if handles:
+            ax1.legend(
+                handles=handles, loc="lower right", framealpha=0.88,
+                facecolor=bg_color, edgecolor=grid_color, fontsize=8.3, ncol=2
+            )
 
         # Top-right actionable range position HUD
         if pdh is not None and pdl is not None and pdh > pdl:
@@ -450,7 +516,8 @@ def generate_intraday_5m_chart(
                 zorder=8
             )
 
-        ax1.set_ylabel("KCH27 Price (¢/lb)", fontsize=10, color="#cfd8dc", labelpad=8)
+        ax1.set_ylabel("KCH27 Price (¢/lb)", fontsize=10, color=c_h, labelpad=8)
+        ax1.tick_params(axis="y", colors="#ffe082", labelsize=9)
         ax1.grid(True, color=grid_color, linestyle="--", linewidth=0.65, alpha=0.75)
 
         # Header + actionable reference strip (K27, N27, net change vs PDC)

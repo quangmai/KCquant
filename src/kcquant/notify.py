@@ -6,11 +6,18 @@ from pathlib import Path
 import requests
 
 ROOT = Path(__file__).resolve().parents[2]
+_SESSION = requests.Session()
+_ENV_LOADED = False
 
 
 def load_env(env_path: Path | None = None) -> None:
-    """Load key-value pairs from .env into os.environ if not already present."""
+    """Load key-value pairs from .env into os.environ once if not already present."""
+    global _ENV_LOADED
+    if env_path is None and _ENV_LOADED:
+        return
     path = env_path or (ROOT / ".env")
+    if env_path is None:
+        _ENV_LOADED = True
     if not path.exists():
         return
     for line in path.read_text().splitlines():
@@ -18,6 +25,13 @@ def load_env(env_path: Path | None = None) -> None:
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+def _safe_json(resp: requests.Response) -> dict:
+    try:
+        return resp.json()
+    except ValueError:
+        return {}
 
 
 def send_telegram_message(
@@ -50,8 +64,8 @@ def send_telegram_message(
         payload["reply_markup"] = reply_markup
 
     try:
-        resp = requests.post(url, json=payload, timeout=12.0)
-        data = resp.json()
+        resp = _SESSION.post(url, json=payload, timeout=12.0)
+        data = _safe_json(resp)
         if resp.status_code == 200 and data.get("ok"):
             return True, "Message sent successfully"
         error_desc = data.get("description", f"HTTP {resp.status_code}")
@@ -98,8 +112,8 @@ def send_telegram_photo(
     try:
         with open(path, "rb") as f:
             files = {"photo": f}
-            resp = requests.post(url, data=data, files=files, timeout=25.0)
-        data_resp = resp.json()
+            resp = _SESSION.post(url, data=data, files=files, timeout=25.0)
+        data_resp = _safe_json(resp)
         if resp.status_code == 200 and data_resp.get("ok"):
             return True, "Photo sent successfully"
         error_desc = data_resp.get("description", f"HTTP {resp.status_code}")
@@ -126,8 +140,8 @@ def answer_telegram_callback(
         payload["text"] = text
 
     try:
-        resp = requests.post(url, json=payload, timeout=8.0)
-        return bool(resp.status_code == 200 and resp.json().get("ok"))
+        resp = _SESSION.post(url, json=payload, timeout=8.0)
+        return bool(resp.status_code == 200 and _safe_json(resp).get("ok"))
     except Exception:
         return False
 
@@ -149,9 +163,9 @@ def get_telegram_updates(
         params["offset"] = offset
 
     try:
-        resp = requests.get(url, params=params, timeout=timeout + 5)
+        resp = _SESSION.get(url, params=params, timeout=timeout + 5)
         if resp.status_code == 200:
-            return resp.json().get("result", [])
+            return _safe_json(resp).get("result", [])
     except Exception:
         pass
     return []
@@ -172,8 +186,8 @@ def register_telegram_bot_commands(token: str | None = None) -> bool:
         {"command": "now", "description": "Send an immediate market chart snapshot now"},
     ]
     try:
-        resp = requests.post(url, json={"commands": commands}, timeout=8.0)
-        return bool(resp.status_code == 200 and resp.json().get("ok"))
+        resp = _SESSION.post(url, json={"commands": commands}, timeout=8.0)
+        return bool(resp.status_code == 200 and _safe_json(resp).get("ok"))
     except Exception:
         return False
 

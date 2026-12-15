@@ -321,9 +321,12 @@ def process_telegram_control_commands(
     global _PROCESSED_CALLBACK_IDS
     from kcquant.notify import get_telegram_updates, answer_telegram_callback
 
-    updates = get_telegram_updates(offset=offset, timeout=2)
+    updates = get_telegram_updates(offset=offset, timeout=5)
     next_offset = offset or 0
     trigger_now = False
+
+    if len(_PROCESSED_CALLBACK_IDS) > 500:
+        _PROCESSED_CALLBACK_IDS.clear()
 
     for u in updates:
         up_id = u.get("update_id", 0)
@@ -378,9 +381,11 @@ def process_telegram_control_commands(
 import threading
 
 _GIT_SYNC_LOCK = threading.Lock()
+_GIT_CONFIGURED = False
 
 
 def _run_git_sync_worker(commit_message: str) -> None:
+    global _GIT_CONFIGURED
     if not _GIT_SYNC_LOCK.acquire(blocking=False):
         return
     try:
@@ -393,8 +398,10 @@ def _run_git_sync_worker(commit_message: str) -> None:
             capture_output=True, text=True, cwd=str(ROOT), timeout=10, env=git_env
         )
         if res.stdout.strip():
-            subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=str(ROOT), check=False, timeout=5, env=git_env)
-            subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"], cwd=str(ROOT), check=False, timeout=5, env=git_env)
+            if not _GIT_CONFIGURED:
+                subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=str(ROOT), check=False, timeout=5, env=git_env)
+                subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"], cwd=str(ROOT), check=False, timeout=5, env=git_env)
+                _GIT_CONFIGURED = True
             subprocess.run(["git", "add", "output/monitor/"], cwd=str(ROOT), check=False, timeout=10, env=git_env)
             subprocess.run(["git", "commit", "-m", commit_message], cwd=str(ROOT), check=False, timeout=10, env=git_env)
             subprocess.run(["git", "pull", "--rebase", "-X", "ours", "origin", "main"], cwd=str(ROOT), check=False, timeout=15, env=git_env)
@@ -530,7 +537,7 @@ def main():
                             print(f"[{now_ny:%H:%M:%S ET}] {reason}. Waiting...", flush=True)
                     last_report_ts = cur_time
 
-                time.sleep(2)
+                time.sleep(0.5)
             except KeyboardInterrupt:
                 print("\n[*] Stopping Telegram bot daemon.", flush=True)
                 break

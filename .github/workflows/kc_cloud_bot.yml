@@ -2,10 +2,9 @@ name: KC 24/7 Cloud Bot & Monitor
 
 on:
   schedule:
-    # Market-hours 15-minute scheduler (Covers 04:00 - 13:45 ET across EST/EDT, Mon-Fri)
-    - cron: '*/15 8-18 * * 1-5'
-    # Watchdog cron: triggers every 5 hours (03:00, 08:00, 13:00, 18:00, 23:00 UTC) as a safety net
+    # Watchdog cron: every 5 hours + hourly during NY market hours (failover safety net)
     - cron: '0 3,8,13,18,23 * * *'
+    - cron: '0 9-17 * * 1-5'
   repository_dispatch:
     types: [kc-monitor, start-bot, resume-bot]
   workflow_dispatch:
@@ -84,7 +83,7 @@ jobs:
           git push origin main || echo "Push skipped"
 
       - name: Seamless Handover to Next Cloud Runner
-        if: always() && github.event.inputs.retrigger != 'false'
+        if: "!cancelled() && github.event.inputs.retrigger != 'false'"
         run: |
           echo "[*] Triggering next cloud runner handover..."
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST \

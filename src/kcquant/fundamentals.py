@@ -355,7 +355,7 @@ def rain_anomaly(regional: pd.DataFrame, window: int) -> pd.Series:
     """rain over the last `window` days / average rain for the same calendar window in PRIOR
     years only (expanding climatology), so the ratio never uses future weather."""
     roll = regional["precip"].rolling(window, min_periods=int(window * 0.9)).sum()
-    df = pd.DataFrame({"r": roll, "doy": roll.index.dayofyear, "yr": roll.index.year})
+    df = pd.DataFrame({"r": roll, "doy": roll.index.day_of_year, "yr": roll.index.year})
     clim = pd.Series(np.nan, index=df.index)
     for y in sorted(df["yr"].unique()):
         past = df[df["yr"] < y].groupby("doy")["r"].mean()

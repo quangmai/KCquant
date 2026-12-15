@@ -209,15 +209,12 @@ def generate_intraday_5m_chart(
     path = csv_path or get_default_intraday_csv()
     out_img = output_image or get_default_chart_path()
 
-    # If file doesn't exist or has sparse data, backfill from Yahoo Finance automatically
     if not path.exists() or path.stat().st_size == 0:
-        backfill_intraday_session_history(path)
+        return None
 
+    fig = None
     try:
-        df_raw = pd.read_csv(path) if (path.exists() and path.stat().st_size > 0) else pd.DataFrame()
-        if len(df_raw) < 10:
-            df_raw = backfill_intraday_session_history(path)
-
+        df_raw = pd.read_csv(path)
         if len(df_raw) == 0:
             return None
 
@@ -229,12 +226,6 @@ def generate_intraday_5m_chart(
         if today_mask.any():
             target_date_str = today_str
             df_day = df_raw[today_mask].copy()
-            # If today has sparse data (< 10 bars), backfill from Yahoo
-            if len(df_day) < 10:
-                df_raw = backfill_intraday_session_history(path)
-                today_mask = df_raw["datetime_ny"].str.startswith(today_str)
-                if today_mask.any():
-                    df_day = df_raw[today_mask].copy()
         else:
             # Pre-market or weekend: use latest trading date available in data
             target_date_str = df_raw["datetime_ny"].iloc[-1][:10]
@@ -523,17 +514,18 @@ def generate_intraday_5m_chart(
         fig.subplots_adjust(top=0.92, bottom=0.08, left=0.08, right=0.90, hspace=0.12)
         out_img.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(out_img, facecolor=fig.get_facecolor(), edgecolor="none", dpi=130, bbox_inches="tight")
-        plt.close(fig)
 
         logger.info(f"Generated {interval_minutes}-minute smooth price line chart at {out_img}")
         return out_img
     except Exception as e:
         logger.error(f"Error generating intraday chart: {e}")
-        try:
-            plt.close("all")
-        except Exception:
-            pass
         return None
+    finally:
+        if fig is not None:
+            try:
+                plt.close(fig)
+            except Exception:
+                pass
 
 
 generate_intraday_chart = generate_intraday_5m_chart

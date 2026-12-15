@@ -116,6 +116,11 @@ def _create_headless_driver():
         options.add_argument("--disable-gpu")
         options.add_argument("--window-size=1920,1080")
         options.add_argument("--disable-extensions")
+        options.add_argument("--disable-background-networking")
+        options.add_argument("--disable-default-apps")
+        options.add_argument("--disable-sync")
+        options.add_argument("--mute-audio")
+        options.add_argument("--blink-settings=imagesEnabled=false")
         options.add_argument(
             "user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -242,7 +247,7 @@ def get_warm_cqg_driver(force_restart: bool = False):
         return None
 
 
-def fetch_instant_cqg_quote(contract: str = "KCZ26") -> dict | None:
+def fetch_instant_cqg_quote(contract: str = "KCH27") -> dict | None:
     """Instantly fetch real-time quote for a contract from CQG Desktop."""
     clean = contract.replace(".NYB", "").upper()
     res = fetch_cqg_quotes([clean], max_retries=1)

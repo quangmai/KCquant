@@ -141,7 +141,7 @@ def test_send_telegram_photo_success(tmp_path):
     fake_img = tmp_path / "chart.png"
     fake_img.write_bytes(b"\x89PNG\r\n\x1a\nfakeimagebytes")
 
-    with patch("requests.post") as mock_post:
+    with patch("kcquant.notify._SESSION.post") as mock_post:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"ok": True, "result": {"message_id": 999}}

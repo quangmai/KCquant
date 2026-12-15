@@ -27,7 +27,6 @@ output/*.parquet
 !output/monitor/kc_cqg_intraday_5m.csv
 !output/monitor/kc_market_history.csv
 !output/monitor/kc_telegram_log.jsonl
-!output/monitor/zh_spread_history.csv
 !output/monitor/bot_control_state.json
 
 

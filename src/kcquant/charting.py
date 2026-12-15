@@ -234,6 +234,11 @@ def generate_intraday_5m_chart(
         df_day["dt"] = pd.to_datetime(df_day["datetime_ny"])
         df_day = df_day.sort_values("dt").reset_index(drop=True)
 
+        # Isolate regular electronic trading hours (>= 04:15 ET) when regular bars exist
+        reg_mask = (df_day["dt"].dt.hour > 4) | ((df_day["dt"].dt.hour == 4) & (df_day["dt"].dt.minute >= 15))
+        if reg_mask.any():
+            df_day = df_day[reg_mask].reset_index(drop=True)
+
         if len(df_day) == 0:
             return None
 
@@ -255,263 +260,296 @@ def generate_intraday_5m_chart(
         if len(df) == 0:
             return None
 
-        has_n = "kcn27" in df.columns and df["kcn27"].notna().any()
-        has_kn = "spread_kn" in df.columns and df["spread_kn"].notna().any()
-        if has_n:
-            df["kcn27"] = df["kcn27"].ffill().bfill()
-        if has_kn:
-            df["spread_kn"] = df["spread_kn"].ffill().bfill()
-        elif has_n:
-            df["spread_kn"] = (df["kck27"] - df["kcn27"]).round(2)
-            has_kn = True
-
-        # Resolve previous day high/low specifically for this target trading date!
+        # Resolve previous day high/low/close specifically for this target trading date
         pdh = prev_day_high
         pdl = prev_day_low
+        pdc = None
         p_date = prev_day_date
         if pdh is None or pdl is None:
             prev_info = get_prev_day_range(contract, target_date=target_date_str)
             if prev_info:
                 pdh = float(prev_info.get("high", 0.0))
                 pdl = float(prev_info.get("low", 0.0))
+                pdc = float(prev_info.get("close", 0.0)) or None
                 p_date = prev_info.get("date")
 
         # Plot setup with dark quantitative theme
         plt.style.use("dark_background")
         fig, (ax1, ax2) = plt.subplots(
             2, 1,
-            figsize=(11, 7.5),
+            figsize=(11.5, 7.6),
             dpi=130,
             sharex=True,
-            gridspec_kw={"height_ratios": [1.4, 1.0], "hspace": 0.08}
+            gridspec_kw={"height_ratios": [1.65, 1.0], "hspace": 0.10}
         )
 
-        bg_color = "#0e131b"
-        panel_color = "#141c26"
-        grid_color = "#202c3d"
+        bg_color = "#0d1117"
+        panel_color = "#131922"
+        grid_color = "#222d3d"
 
         fig.patch.set_facecolor(bg_color)
         ax1.set_facecolor(panel_color)
         ax2.set_facecolor(panel_color)
+        for ax in (ax1, ax2):
+            for spine in ax.spines.values():
+                spine.set_color("#2b3648")
+                spine.set_linewidth(0.9)
 
         # Color palette
-        c_h = "#ffab00"  # Amber for KCH27 (Focus)
-        c_k = "#b388ff"  # Lavender for KCK27 (Ref)
-        c_n = "#00e5ff"  # Cyan for KCN27 (Ref)
-        c_hk = "#00e676"  # Emerald for H/K
-        c_kn = "#2979ff"  # Royal Blue for K/N
+        c_h = "#ffab00"   # Amber for KCH27 (Primary Focus)
+        c_pdh = "#69f0ae" # Mint Green for Prev Day High
+        c_pdl = "#ff5252" # Coral Red for Prev Day Low
+        c_pdc = "#90a4ae" # Slate for Prev Day Close
+        c_hk = "#00e676"  # Emerald for H/K Spread
+        c_kn = "#40c4ff"  # Sky Blue for K/N Spread
 
-        # --- SUBPLOT 1: Outrights & Previous Day High/Low ---
-        # Previous Day High / Low lines for primary contract (KCH27)
+        latest = df.iloc[-1]
+        latest_h = float(latest["kch27"])
+        latest_k = float(latest["kck27"]) if "kck27" in df.columns and pd.notna(latest["kck27"]) else None
+        latest_n = float(latest["kcn27"]) if "kcn27" in df.columns and pd.notna(latest["kcn27"]) else None
+        latest_hk = float(latest["spread_hk"]) if "spread_hk" in df.columns and pd.notna(latest["spread_hk"]) else None
+        latest_kn = float(latest["spread_kn"]) if "spread_kn" in df.columns and pd.notna(latest["spread_kn"]) else None
+
+        # Compute X-axis span with generous right margin so callout pills stay cleanly inside frame
+        t_first = df["dt"].iloc[0]
+        t_last = df["dt"].iloc[-1]
+        span_sec = max((t_last - t_first).total_seconds(), 1800.0)
+        x_min = t_first - timedelta(seconds=span_sec * 0.04)
+        x_max = t_last + timedelta(seconds=span_sec * 0.24)
+
+        # --- SUBPLOT 1: Dedicated KCH27 Actionable Price Range ---
         p_date_badge = ""
         if p_date:
             try:
-                p_date_badge = f" ({datetime.strptime(p_date, '%Y-%m-%d').strftime('%b %d')})"
+                p_date_badge = f" {datetime.strptime(p_date, '%Y-%m-%d').strftime('%b %d')}"
             except Exception:
-                p_date_badge = f" ({p_date})"
+                p_date_badge = f" {p_date}"
 
+        # Tightly zoom Y-axis around KCH27 + Prev Day levels (never squished by K27/N27)
+        y_vals = [float(df["kch27"].min()), float(df["kch27"].max())]
+        if pdh and pdh > 0:
+            y_vals.append(pdh)
+        if pdl and pdl > 0:
+            y_vals.append(pdl)
+        if pdc and pdc > 0:
+            y_vals.append(pdc)
+        y_lo, y_hi = min(y_vals), max(y_vals)
+        y_pad = max(0.75, (y_hi - y_lo) * 0.18)
+        ax1.set_ylim(y_lo - y_pad, y_hi + y_pad)
+
+        # Previous Day High / Low / Close reference levels with actionable distance tags
         if pdh is not None and pdl is not None and pdh > 0 and pdl > 0:
-            ax1.axhline(pdh, color="#ffab00", linestyle="--", linewidth=1.4, alpha=0.9, zorder=2)
-            ax1.axhline(pdl, color="#ffab00", linestyle="--", linewidth=1.4, alpha=0.9, zorder=2)
-            ax1.axhspan(pdl, pdh, color="#ffab00", alpha=0.045, zorder=1)
+            ax1.axhspan(pdl, pdh, color="#ffffff", alpha=0.03, zorder=1)
+            ax1.axhline(pdh, color=c_pdh, linestyle="--", linewidth=1.2, alpha=0.85, zorder=2)
+            ax1.axhline(pdl, color=c_pdl, linestyle="--", linewidth=1.2, alpha=0.85, zorder=2)
 
-            # Left inline badges for PDH and PDL with date
-            start_x = df["dt"].iloc[0] + timedelta(minutes=2)
+            dist_pdh = pdh - latest_h
+            dist_pdl = latest_h - pdl
             ax1.text(
-                start_x, pdh + 0.35,
-                f"H27 PREV HIGH{p_date_badge}: {pdh:.2f}¢",
-                color="#ffab00",
-                fontweight="bold",
-                fontsize=8.5,
-                va="bottom",
-                ha="left",
-                bbox=dict(boxstyle="square,pad=0.25", fc="#141c26", ec="#ffab00", lw=0.9, alpha=0.9)
+                x_min + timedelta(seconds=span_sec * 0.015), pdh,
+                f" PDH ({p_date_badge.strip()}): {pdh:.2f}¢  ({dist_pdh:+.2f}¢) ",
+                color=c_pdh, fontweight="bold", fontsize=8.2, va="bottom", ha="left",
+                bbox=dict(boxstyle="round,pad=0.18", fc=panel_color, ec=c_pdh, lw=0.7, alpha=0.92),
+                zorder=5
             )
             ax1.text(
-                start_x, pdl + 0.35,
-                f"H27 PREV LOW{p_date_badge}: {pdl:.2f}¢",
-                color="#ffab00",
-                fontweight="bold",
-                fontsize=8.5,
-                va="bottom",
-                ha="left",
-                bbox=dict(boxstyle="square,pad=0.25", fc="#141c26", ec="#ffab00", lw=0.9, alpha=0.9)
+                x_min + timedelta(seconds=span_sec * 0.015), pdl,
+                f" PDL ({p_date_badge.strip()}): {pdl:.2f}¢  ({-dist_pdl:+.2f}¢) ",
+                color=c_pdl, fontweight="bold", fontsize=8.2, va="top", ha="left",
+                bbox=dict(boxstyle="round,pad=0.18", fc=panel_color, ec=c_pdl, lw=0.7, alpha=0.92),
+                zorder=5
             )
 
+        if pdc is not None and pdc > 0:
+            ax1.axhline(pdc, color=c_pdc, linestyle=":", linewidth=1.1, alpha=0.75, zorder=2)
+            ax1.text(
+                x_min + timedelta(seconds=span_sec * 0.015), pdc,
+                f" PDC: {pdc:.2f}¢ ",
+                color=c_pdc, fontweight="normal", fontsize=7.8, va="bottom", ha="left",
+                bbox=dict(boxstyle="round,pad=0.12", fc=panel_color, ec="none", alpha=0.8),
+                zorder=4
+            )
 
-        # Smooth spline interpolation via PchipInterpolator
+        # Smooth KCH27 curve + subtle amber fill
         x_pts = df["dt"].apply(lambda t: t.timestamp()).values
         can_smooth = len(x_pts) >= 4 and len(set(x_pts)) >= 4
         if can_smooth:
             try:
                 from scipy.interpolate import PchipInterpolator
-                x_smooth = np.linspace(x_pts[0], x_pts[-1], 250)
+                x_smooth = np.linspace(x_pts[0], x_pts[-1], 240)
                 x_smooth_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in x_smooth]
-
                 y_smooth_h = PchipInterpolator(x_pts, df["kch27"])(x_smooth)
-                y_smooth_k = PchipInterpolator(x_pts, df["kck27"])(x_smooth)
 
-                # Primary Focus: KCH27 (Bold, prominent amber line, higher zorder)
-                ax1.plot(x_smooth_dt, y_smooth_h, color=c_h, linewidth=3.0, label="KCH27 (Mar 27) · Focus", zorder=5)
-                # Reference Curves: KCK27 & KCN27 (Thinner dashed lines)
-                ax1.plot(x_smooth_dt, y_smooth_k, color=c_k, linewidth=1.6, linestyle="--", alpha=0.75, label="KCK27 (May 27) · Ref", zorder=3)
-                ax1.scatter(df["dt"], df["kch27"], color=c_h, s=36, zorder=6, alpha=1.0)
-                ax1.scatter(df["dt"], df["kck27"], color=c_k, s=14, zorder=4, alpha=0.65)
-
-                if has_n:
-                    y_smooth_n = PchipInterpolator(x_pts, df["kcn27"])(x_smooth)
-                    ax1.plot(x_smooth_dt, y_smooth_n, color=c_n, linewidth=1.6, linestyle="--", alpha=0.75, label="KCN27 (Jul 27) · Ref", zorder=3)
-                    ax1.scatter(df["dt"], df["kcn27"], color=c_n, s=14, zorder=4, alpha=0.65)
+                ax1.plot(x_smooth_dt, y_smooth_h, color=c_h, linewidth=2.8, label="KCH27 (Mar 27)", zorder=5)
+                ax1.fill_between(x_smooth_dt, y_smooth_h, y_lo - y_pad, color=c_h, alpha=0.07, zorder=2)
+                ax1.scatter(df["dt"], df["kch27"], color=c_h, s=28, zorder=6, edgecolors=bg_color, linewidths=0.6)
             except Exception:
                 can_smooth = False
 
         if not can_smooth:
-            ax1.plot(df["dt"], df["kch27"], color=c_h, linewidth=3.0, label="KCH27 (Mar 27) · Focus", marker="o", markersize=5, zorder=5)
-            ax1.plot(df["dt"], df["kck27"], color=c_k, linewidth=1.6, linestyle="--", alpha=0.75, label="KCK27 (May 27) · Ref", marker="o", markersize=3, zorder=3)
-            if has_n:
-                ax1.plot(df["dt"], df["kcn27"], color=c_n, linewidth=1.6, linestyle="--", alpha=0.75, label="KCN27 (Jul 27) · Ref", marker="o", markersize=3, zorder=3)
+            ax1.plot(df["dt"], df["kch27"], color=c_h, linewidth=2.8, label="KCH27 (Mar 27)", marker="o", markersize=5, zorder=5)
+            ax1.fill_between(df["dt"], df["kch27"], y_lo - y_pad, color=c_h, alpha=0.07, zorder=2)
 
-        # Annotate latest prices on ax1
-        latest = df.iloc[-1]
-        ax1.annotate(
-            f"KCH27: {latest['kch27']:.2f}¢ [FOCUS]",
-            xy=(latest["dt"], latest["kch27"]),
-            xytext=(10, 0), textcoords="offset points",
-            color=c_h, fontweight="bold", fontsize=10.5,
-            va="center",
-            bbox=dict(boxstyle="round,pad=0.35", fc="#1b2230", ec=c_h, lw=1.5, alpha=0.95)
-        )
-        ax1.annotate(
-            f"KCK27: {latest['kck27']:.2f}¢ (Ref)",
-            xy=(latest["dt"], latest["kck27"]),
-            xytext=(10, 0), textcoords="offset points",
-            color=c_k, fontweight="normal", fontsize=8.5,
-            va="center",
-            bbox=dict(boxstyle="round,pad=0.2", fc=bg_color, ec=c_k, lw=0.8, alpha=0.8)
-        )
-        if has_n:
-            ax1.annotate(
-                f"KCN27: {latest['kcn27']:.2f}¢ (Ref)",
-                xy=(latest["dt"], latest["kcn27"]),
-                xytext=(10, 0), textcoords="offset points",
-                color=c_n, fontweight="normal", fontsize=8.5,
-                va="center",
-                bbox=dict(boxstyle="round,pad=0.2", fc=bg_color, ec=c_n, lw=0.8, alpha=0.8)
-            )
+        # Mark today's Session High (HOD) and Session Low (LOD) without colliding with left-edge PDH/PDL badges
+        if len(df) >= 2:
+            hod_idx = df["kch27"].idxmax()
+            lod_idx = df["kch27"].idxmin()
+            hod_val = float(df.loc[hod_idx, "kch27"])
+            lod_val = float(df.loc[lod_idx, "kch27"])
+            if hod_val > lod_val:
+                hod_pos = df.index.get_loc(hod_idx)
+                lod_pos = df.index.get_loc(lod_idx)
+                hod_dx, hod_ha = (10, "left") if hod_pos == 0 else ((-8, "right") if hod_pos == len(df) - 1 else (0, "center"))
+                lod_dx, lod_dy, lod_ha, lod_va = (
+                    (10, 9, "left", "bottom") if lod_pos == 0 else (0, -11, "center", "top")
+                )
+                ax1.annotate(
+                    f"HOD {hod_val:.2f}",
+                    xy=(df.loc[hod_idx, "dt"], hod_val),
+                    xytext=(hod_dx, 9), textcoords="offset points",
+                    color="#ffe082", fontsize=8, fontweight="bold", ha=hod_ha, va="bottom",
+                    zorder=7
+                )
+                ax1.annotate(
+                    f"LOD {lod_val:.2f}",
+                    xy=(df.loc[lod_idx, "dt"], lod_val),
+                    xytext=(lod_dx, lod_dy), textcoords="offset points",
+                    color="#ffab91", fontsize=8, fontweight="bold", ha=lod_ha, va=lod_va,
+                    zorder=7
+                )
 
-        # Check range cut-through status against KCH27
-        if pdh is not None and pdl is not None and pdh > 0 and pdl > 0:
-            latest_h = latest["kch27"]
-            if latest_h < pdl:
-                status_text = f"▼ H27 BELOW PREV LOW ({latest_h - pdl:+.2f}¢)"
-                status_color = "#ff5252"
-            elif latest_h > pdh:
-                status_text = f"▲ H27 ABOVE PREV HIGH ({latest_h - pdh:+.2f}¢)"
-                status_color = "#69f0ae"
+        # Latest KCH27 live price pill (cleanly inside right margin)
+        ax1.annotate(
+            f"H27  {latest_h:.2f}¢",
+            xy=(latest["dt"], latest_h),
+            xytext=(10, 0), textcoords="offset points",
+            color=c_h, fontweight="bold", fontsize=10.5, va="center", ha="left",
+            bbox=dict(boxstyle="round,pad=0.32", fc="#1c2432", ec=c_h, lw=1.4, alpha=0.98),
+            zorder=8
+        )
+
+        # Top-right actionable range position HUD
+        if pdh is not None and pdl is not None and pdh > pdl:
+            if latest_h > pdh:
+                status_text = f"▲ BREAKOUT +{latest_h - pdh:.2f}¢ ABOVE PDH"
+                status_color = c_pdh
+            elif latest_h < pdl:
+                status_text = f"▼ BREAKDOWN {latest_h - pdl:.2f}¢ BELOW PDL"
+                status_color = c_pdl
             else:
-                status_text = "● H27 INSIDE PREV RANGE"
-                status_color = "#ffab00"
+                pct_pos = int(round((latest_h - pdl) / (pdh - pdl) * 100))
+                status_text = f"● {pct_pos}% IN PREV RANGE"
+                status_color = c_h
 
             ax1.text(
-                0.985, 0.92,
-                status_text,
+                0.988, 0.94, status_text,
                 transform=ax1.transAxes,
-                color=status_color,
-                fontweight="bold",
-                fontsize=9.5,
-                ha="right",
-                va="top",
-                bbox=dict(boxstyle="round,pad=0.35", fc="#1b2230", ec=status_color, lw=1.2, alpha=0.95)
+                color=status_color, fontweight="bold", fontsize=9.0,
+                ha="right", va="top",
+                bbox=dict(boxstyle="round,pad=0.30", fc="#18202c", ec=status_color, lw=1.1, alpha=0.95),
+                zorder=8
             )
 
-        ax1.set_ylabel("Price (¢/lb)", fontsize=10.5, color="#e0e0e0", labelpad=8)
-        ax1.grid(True, color=grid_color, linestyle="--", linewidth=0.7, alpha=0.8)
-        ax1.legend(loc="lower left", framealpha=0.85, facecolor=bg_color, edgecolor=grid_color, fontsize=8.5, ncol=3)
+        ax1.set_ylabel("KCH27 Price (¢/lb)", fontsize=10, color="#cfd8dc", labelpad=8)
+        ax1.grid(True, color=grid_color, linestyle="--", linewidth=0.65, alpha=0.75)
+
+        # Header + actionable reference strip (K27, N27, net change vs PDC)
         try:
-            target_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
-            date_title_str = target_dt.strftime("%b %d, %Y")
+            date_title_str = datetime.strptime(target_date_str, "%Y-%m-%d").strftime("%b %d, %Y")
         except Exception:
             date_title_str = target_date_str
-        ax1.set_title(
-            f"KC Coffee 'C' · KCH27 Price Range Tracker (K27 & N27 Ref) · Daily {interval_minutes}m ({date_title_str})",
-            fontsize=12.5, fontweight="bold", color="#ffffff", pad=12
-        )
+        last_et_str = latest["dt"].strftime("%H:%M ET")
 
-        # --- SUBPLOT 2: Spreads (H/K & K/N) ---
-        if can_smooth:
-            try:
+        chg_part = ""
+        if pdc and pdc > 0:
+            chg = latest_h - pdc
+            chg_pct = (chg / pdc) * 100.0
+            chg_part = f" ({chg:+.2f}¢ / {chg_pct:+.2f}% vs PDC)"
+
+        ref_parts = []
+        if latest_k is not None:
+            ref_parts.append(f"K27 {latest_k:.2f}¢")
+        if latest_n is not None:
+            ref_parts.append(f"N27 {latest_n:.2f}¢")
+        ref_str = " · ".join(ref_parts)
+
+        fig.suptitle(
+            f"KCH27 Actionable Range Tracker · {date_title_str} ({last_et_str})",
+            fontsize=13, fontweight="bold", color="#ffffff", y=0.975
+        )
+        subtitle_txt = f"H27 {latest_h:.2f}¢{chg_part}"
+        if ref_str:
+            subtitle_txt += f"   |   Ref: {ref_str}"
+        fig.text(0.5, 0.932, subtitle_txt, fontsize=9.5, color="#b0bec5", ha="center", va="top")
+
+        # --- SUBPLOT 2: Actionable Calendar Spreads (Tight Auto-Zoom, No Zero Anchor) ---
+        sp_vals = []
+        df_hk = df.dropna(subset=["spread_hk"]) if "spread_hk" in df.columns else pd.DataFrame()
+        df_kn = df.dropna(subset=["spread_kn"]) if "spread_kn" in df.columns else pd.DataFrame()
+
+        if not df_hk.empty:
+            sp_vals.extend([float(df_hk["spread_hk"].min()), float(df_hk["spread_hk"].max())])
+            x_hk = df_hk["dt"].apply(lambda t: t.timestamp()).values
+            if len(x_hk) >= 4 and len(set(x_hk)) >= 4:
                 from scipy.interpolate import PchipInterpolator
-                y_smooth_hk = PchipInterpolator(x_pts, df["spread_hk"])(x_smooth)
-                ax2.plot(x_smooth_dt, y_smooth_hk, color=c_hk, linewidth=2.4, label="H27 / K27 Spread", zorder=3)
-                ax2.scatter(df["dt"], df["spread_hk"], color=c_hk, s=24, marker="s", zorder=4, alpha=0.95)
-                ax2.fill_between(x_smooth_dt, y_smooth_hk, 0, color=c_hk, alpha=0.10)
+                xs = np.linspace(x_hk[0], x_hk[-1], 200)
+                xs_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in xs]
+                ys = PchipInterpolator(x_hk, df_hk["spread_hk"])(xs)
+                ax2.plot(xs_dt, ys, color=c_hk, linewidth=2.3, label="H27 / K27 Spread", zorder=4)
+                ax2.scatter(df_hk["dt"], df_hk["spread_hk"], color=c_hk, s=22, marker="s", zorder=5)
+            else:
+                ax2.plot(df_hk["dt"], df_hk["spread_hk"], color=c_hk, linewidth=2.3, label="H27 / K27 Spread", marker="s", markersize=4, zorder=4)
 
-                if has_kn:
-                    y_smooth_kn = PchipInterpolator(x_pts, df["spread_kn"])(x_smooth)
-                    ax2.plot(x_smooth_dt, y_smooth_kn, color=c_kn, linewidth=2.0, label="K27 / N27 Spread", zorder=3)
-                    ax2.scatter(df["dt"], df["spread_kn"], color=c_kn, s=20, marker="^", zorder=4, alpha=0.95)
-                    ax2.fill_between(x_smooth_dt, y_smooth_kn, 0, color=c_kn, alpha=0.08)
-            except Exception:
-                can_smooth = False
-
-        if not can_smooth:
-            ax2.plot(df["dt"], df["spread_hk"], color=c_hk, linewidth=2.4, label="H27 / K27 Spread", marker="s", markersize=4)
-            ax2.fill_between(df["dt"], df["spread_hk"], 0, color=c_hk, alpha=0.10)
-            if has_kn:
-                ax2.plot(df["dt"], df["spread_kn"], color=c_kn, linewidth=2.0, label="K27 / N27 Spread", marker="^", markersize=4)
-                ax2.fill_between(df["dt"], df["spread_kn"], 0, color=c_kn, alpha=0.08)
-
-        # Zero reference line
-        ax2.axhline(0, color="#78909c", linestyle=":", linewidth=1.0, alpha=0.8)
-
-        # Annotate latest spreads on ax2
-        ax2.annotate(
-            f"H/K: {latest['spread_hk']:+.2f}¢",
-            xy=(latest["dt"], latest["spread_hk"]),
-            xytext=(10, 0), textcoords="offset points",
-            color=c_hk, fontweight="bold", fontsize=9.5,
-            va="center",
-            bbox=dict(boxstyle="round,pad=0.3", fc=bg_color, ec=c_hk, alpha=0.95)
-        )
-        if has_kn:
+            hk_chg = float(df_hk["spread_hk"].iloc[-1]) - float(df_hk["spread_hk"].iloc[0])
+            hk_chg_str = f" ({hk_chg:+.2f})" if len(df_hk) >= 2 else ""
             ax2.annotate(
-                f"K/N: {latest['spread_kn']:+.2f}¢",
-                xy=(latest["dt"], latest["spread_kn"]),
+                f"H/K {latest_hk:+.2f}¢{hk_chg_str}",
+                xy=(df_hk["dt"].iloc[-1], float(df_hk["spread_hk"].iloc[-1])),
                 xytext=(10, 0), textcoords="offset points",
-                color=c_kn, fontweight="bold", fontsize=9.5,
-                va="center",
-                bbox=dict(boxstyle="round,pad=0.3", fc=bg_color, ec=c_kn, alpha=0.95)
+                color=c_hk, fontweight="bold", fontsize=9.2, va="center", ha="left",
+                bbox=dict(boxstyle="round,pad=0.25", fc="#18202c", ec=c_hk, lw=1.0, alpha=0.95),
+                zorder=6
             )
 
-        ax2.set_ylabel("Spread (¢/lb)", fontsize=10.5, color="#e0e0e0", labelpad=8)
-        ax2.grid(True, color=grid_color, linestyle="--", linewidth=0.7, alpha=0.8)
-        ax2.legend(loc="upper left", framealpha=0.85, facecolor=bg_color, edgecolor=grid_color, fontsize=9.5)
+        if not df_kn.empty:
+            sp_vals.extend([float(df_kn["spread_kn"].min()), float(df_kn["spread_kn"].max())])
+            x_kn = df_kn["dt"].apply(lambda t: t.timestamp()).values
+            if len(x_kn) >= 4 and len(set(x_kn)) >= 4:
+                from scipy.interpolate import PchipInterpolator
+                xs = np.linspace(x_kn[0], x_kn[-1], 200)
+                xs_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in xs]
+                ys = PchipInterpolator(x_kn, df_kn["spread_kn"])(xs)
+                ax2.plot(xs_dt, ys, color=c_kn, linewidth=2.1, label="K27 / N27 Spread", zorder=4)
+                ax2.scatter(df_kn["dt"], df_kn["spread_kn"], color=c_kn, s=20, marker="^", zorder=5)
+            else:
+                ax2.plot(df_kn["dt"], df_kn["spread_kn"], color=c_kn, linewidth=2.1, label="K27 / N27 Spread", marker="^", markersize=5, zorder=4)
 
-        # X-axis time formatting
+            kn_chg = float(df_kn["spread_kn"].iloc[-1]) - float(df_kn["spread_kn"].iloc[0])
+            kn_chg_str = f" ({kn_chg:+.2f})" if len(df_kn) >= 2 else ""
+            ax2.annotate(
+                f"K/N {latest_kn:+.2f}¢{kn_chg_str}",
+                xy=(df_kn["dt"].iloc[-1], float(df_kn["spread_kn"].iloc[-1])),
+                xytext=(10, 0), textcoords="offset points",
+                color=c_kn, fontweight="bold", fontsize=9.2, va="center", ha="left",
+                bbox=dict(boxstyle="round,pad=0.25", fc="#18202c", ec=c_kn, lw=1.0, alpha=0.95),
+                zorder=6
+            )
+
+        if sp_vals:
+            sp_lo, sp_hi = min(sp_vals), max(sp_vals)
+            sp_pad = max(0.45, (sp_hi - sp_lo) * 0.25)
+            ax2.set_ylim(sp_lo - sp_pad, sp_hi + sp_pad)
+
+        ax2.set_ylabel("Spread (¢/lb)", fontsize=10, color="#cfd8dc", labelpad=8)
+        ax2.grid(True, color=grid_color, linestyle="--", linewidth=0.65, alpha=0.75)
+        ax2.legend(loc="lower left", framealpha=0.88, facecolor=bg_color, edgecolor=grid_color, fontsize=8.8)
+
+        # Clean X-axis formatting (no colliding footer)
         ax2.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M ET"))
-        ax2.set_xlabel(f"Time (America/New_York) · {interval_minutes}m Intervals", fontsize=10, color="#bdbdbd", labelpad=8)
+        ax2.set_xlim(x_min, x_max)
+        ax2.set_xlabel(f"NY Time (ET) · {interval_minutes}m Resampled", fontsize=9.5, color="#90a4ae", labelpad=8)
 
-        # Expand x-limits to fit right edge labels cleanly and anchor at market open
-        try:
-            session_open_dt = pd.to_datetime(f"{target_date_str} 04:15").tz_localize(NY_TZ)
-            x_min = min(df["dt"].iloc[0] - timedelta(minutes=5), session_open_dt - timedelta(minutes=5))
-            min_span_dt = session_open_dt + timedelta(hours=2.5)
-            x_max = max(df["dt"].iloc[-1] + timedelta(minutes=30), min_span_dt)
-            ax2.set_xlim(x_min, x_max)
-        except Exception:
-            time_span = (df["dt"].iloc[-1] - df["dt"].iloc[0]).total_seconds()
-            pad_seconds = max(300, time_span * 0.14)
-            ax2.set_xlim(df["dt"].iloc[0] - timedelta(seconds=120), df["dt"].iloc[-1] + timedelta(seconds=pad_seconds))
-
-        # Bottom footer
-        last_time_str = latest["dt"].strftime("%b %d, %Y · %H:%M ET")
-        footer_parts = [f"Last Price Update: {last_time_str} · Daily {interval_minutes}m Resampled"]
-        if pdh is not None and pdl is not None and pdh > 0 and pdl > 0:
-            footer_parts.append(f"Prev Day Range (KCH27{p_date_badge}): High {pdh:.2f} / Low {pdl:.2f}¢")
-        fig.text(0.98, 0.015, " · ".join(footer_parts), fontsize=8.5, color="#78909c", ha="right", va="bottom")
-
-
-        fig.subplots_adjust(top=0.92, bottom=0.08, left=0.08, right=0.90, hspace=0.12)
+        fig.subplots_adjust(top=0.885, bottom=0.09, left=0.08, right=0.96, hspace=0.10)
         out_img.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(out_img, facecolor=fig.get_facecolor(), edgecolor="none", dpi=130, bbox_inches="tight")
 

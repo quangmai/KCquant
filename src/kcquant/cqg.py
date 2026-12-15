@@ -461,3 +461,74 @@ def _parse_numbers_from_text(text: str) -> list[float]:
         except ValueError:
             continue
     return res
+
+
+def parse_cqg_study_text(text: str) -> dict[str, float]:
+    """Parse live study readouts (VWAP, RSI, BBnds %B, ADX, ATR) from a CQG pane-studies text block."""
+    out: dict[str, float] = {}
+    if not text:
+        return out
+
+    patterns = {
+        "vwap": r"VWAP(?:\s*\([^)]*\))?[:\s]+(\d+\.\d+)",
+        "rsi": r"\bRSI(?:\s*\([^)]*\))?[:\s]+(\d+(?:\.\d+)?)",
+        "pct_b": r"(?:BBnds\s*%B|%B)(?:\s*\([^)]*\))?[:\s]+([-+]?\d+(?:\.\d+)?)",
+        "adx": r"\bADX(?:\s*\([^)]*\))?[:\s]+(\d+(?:\.\d+)?)",
+        "atr": r"\bATR(?:\s*\([^)]*\))?[:\s]+(\d+(?:\.\d+)?)",
+    }
+    for key, pat in patterns.items():
+        m = re.search(pat, text, flags=re.IGNORECASE)
+        if m:
+            try:
+                val = float(m.group(1))
+                # Sanity bounds so parameter numbers aren't misread as study values
+                if key == "vwap" and not (50.0 <= val <= 600.0):
+                    continue
+                if key in ("rsi", "adx") and not (0.0 <= val <= 100.0):
+                    continue
+                if key == "pct_b" and not (-2.0 <= val <= 3.0):
+                    continue
+                if key == "atr" and not (0.05 <= val <= 100.0):
+                    continue
+                out[key] = round(val, 2)
+            except ValueError:
+                continue
+    return out
+
+
+def extract_cqg_chart_studies(driver=None, contract: str = "KCH27") -> dict[str, dict[str, float]]:
+    """Read any live study outputs attached to CQG Desktop chart widgets for `contract`.
+
+    Uses an already-warm driver (`_SHARED_DRIVER`) without launching a new browser.
+    Returns ``{"intraday": {...}, "daily": {...}}``.
+    """
+    drv = driver or _SHARED_DRIVER
+    result: dict[str, dict[str, float]] = {"intraday": {}, "daily": {}}
+    if drv is None:
+        return result
+
+    cqg_sym = to_cqg_symbol(contract)
+    try:
+        from selenium.webdriver.common.by import By
+
+        widgets = drv.find_elements(By.TAG_NAME, "wpfe-market-time-chart")
+        for w in widgets:
+            w_text = w.text or ""
+            if cqg_sym not in w_text.upper():
+                continue
+            low = w_text.lower()
+            is_daily = ("daily" in low) or bool(re.search(r"\b1\s*d\b", low))
+            is_15m = ("15 min" in low) or ("(15" in low)
+            bucket = "daily" if is_daily else ("intraday" if is_15m else None)
+            if not bucket:
+                continue
+
+            study_panes = w.find_elements(By.TAG_NAME, "wpfe-pane-studies")
+            for pane in study_panes:
+                parsed = parse_cqg_study_text(pane.text or "")
+                if parsed:
+                    result[bucket].update(parsed)
+    except Exception as e:
+        logger.debug(f"Could not extract CQG chart studies for {contract}: {e}")
+
+    return result

@@ -193,6 +193,7 @@ def generate_intraday_5m_chart(
     prev_day_date: str | None = None,
     contract: str = "KCH27",
     interval_minutes: int = 15,
+    mr_data: dict | None = None,
 ) -> Path | None:
     """Generate high-resolution single-panel smoothed price line chart with dark aesthetics.
 
@@ -504,6 +505,64 @@ def generate_intraday_5m_chart(
                 bbox=dict(boxstyle="round,pad=0.30", fc="#18202c", ec=status_color, lw=1.1, alpha=0.95),
                 zorder=8
             )
+
+        # Subtle Session Mean / VWAP anchor line + compact Mean Reversion HUD pill
+        if mr_data is None:
+            try:
+                from kcquant.mean_reversion import evaluate_mean_reversion
+                pdr_arg = {"high": pdh, "low": pdl, "close": pdc} if (pdh and pdl) else None
+                mr_data = evaluate_mean_reversion(
+                    live_price=latest_h,
+                    prev_day_range=pdr_arg,
+                    intraday_csv=path,
+                    contract=contract,
+                )
+            except Exception as e:
+                logger.debug(f"Skipping MR overlay on chart: {e}")
+                mr_data = None
+
+        if mr_data:
+            intra_mr = mr_data.get("intraday") or {}
+            anchor_val = intra_mr.get("anchor")
+            anchor_lbl = intra_mr.get("anchor_label", "Mean")
+            if anchor_val is not None:
+                c_anchor = "#4dd0e1"  # Soft cyan for Session Mean / VWAP
+                ax1.axhline(anchor_val, color=c_anchor, linestyle=":", linewidth=1.15, alpha=0.72, zorder=2)
+                # Place compact left label only if vertically clear of PDH/PDC/PDL
+                ref_levels = [v for v in (pdh, pdc, pdl) if v is not None]
+                y_span_now = max(ax1.get_ylim()[1] - ax1.get_ylim()[0], 1.0)
+                if all(abs(anchor_val - lv) > y_span_now * 0.065 for lv in ref_levels):
+                    ax1.text(
+                        x_min + timedelta(seconds=span_sec * 0.015), anchor_val,
+                        f" {anchor_lbl}: {anchor_val:.2f}¢ ",
+                        color=c_anchor, fontweight="bold", fontsize=7.8, va="bottom", ha="left",
+                        bbox=dict(boxstyle="round,pad=0.14", fc=panel_color, ec=c_anchor, lw=0.6, alpha=0.88),
+                        zorder=5
+                    )
+
+            badge_txt = mr_data.get("combined_badge")
+            if badge_txt:
+                up = badge_txt.upper()
+                if "NO FADE" in up:
+                    mr_color = "#ffab00"
+                elif "LONG FADE" in up or "SWING LONG" in up:
+                    mr_color = c_pdh
+                elif "SHORT FADE" in up or "SWING SHORT" in up:
+                    mr_color = c_pdl
+                elif "WATCH" in up:
+                    mr_color = "#ffab00"
+                else:
+                    mr_color = "#80deea"
+
+                mr_y = 0.845 if (pdh is not None and pdl is not None and pdh > pdl) else 0.94
+                ax1.text(
+                    0.988, mr_y, badge_txt,
+                    transform=ax1.transAxes,
+                    color=mr_color, fontweight="bold", fontsize=8.3,
+                    ha="right", va="top",
+                    bbox=dict(boxstyle="round,pad=0.26", fc="#18202c", ec=mr_color, lw=0.95, alpha=0.94),
+                    zorder=8
+                )
 
         ax1.set_ylabel("KCH27 Price (¢/lb)", fontsize=10, color=c_h, labelpad=8)
         ax1.tick_params(axis="y", colors="#ffe082", labelsize=9)

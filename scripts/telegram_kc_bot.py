@@ -102,6 +102,56 @@ def format_telegram_html(data: dict, is_forced: bool = False) -> str:
         f"Ref: K27 <code>{data['kck27_price']:.2f}</code> · N27 <code>{data['kcn27_price']:.2f}</code>\n\n"
     )
 
+    # Compact 2-line Multi-Timeframe Mean Reversion block (15m tactical + Daily swing)
+    mr_block = ""
+    mr = data.get("mean_reversion")
+    if isinstance(mr, dict):
+        def _mr_emoji(sig: str) -> str:
+            u = (sig or "").upper()
+            if "NO FADE" in u:
+                return "⛔"
+            if "LONG FADE" in u or "SWING LONG" in u:
+                return "🟢"
+            if "SHORT FADE" in u or "SWING SHORT" in u:
+                return "🔴"
+            if "WATCH" in u:
+                return "🟡"
+            return "⚪"
+
+        intra = mr.get("intraday") or {}
+        daily = mr.get("daily") or {}
+
+        i_sig = intra.get("signal", "NEUTRAL")
+        i_score = intra.get("score", 0)
+        i_head = f"{_mr_emoji(i_sig)} <code>{i_sig}" + (f" ({i_score}/4)" if i_score >= 2 else "") + "</code>"
+        i_parts = []
+        if intra.get("rsi_9") is not None:
+            i_parts.append(f"RSI <code>{intra['rsi_9']:.0f}</code>")
+        if intra.get("pct_b") is not None:
+            i_parts.append(f"%B <code>{intra['pct_b']:.2f}</code>")
+        if intra.get("z_score") is not None:
+            i_parts.append(f"<code>{intra['z_score']:+.1f}σ</code>")
+        if intra.get("target") is not None:
+            i_parts.append(f"Tgt <code>{intra['target']:.2f}</code>")
+        intra_line = f"• 15m: {i_head}" + (" · " + " · ".join(i_parts) if i_parts else "")
+
+        d_sig = daily.get("signal", "NEUTRAL")
+        d_score = daily.get("score", 0)
+        d_regime = daily.get("regime", "RANGE")
+        d_head = f"{_mr_emoji(d_sig)} <code>{d_sig}" + (f" ({d_score}/3)" if d_score >= 2 and "NO FADE" not in d_sig else "") + "</code>"
+        d_parts = []
+        if daily.get("adx_10") is not None:
+            d_parts.append(f"{d_regime.title()} ADX <code>{daily['adx_10']:.0f}</code>")
+        if daily.get("rsi_9") is not None:
+            d_parts.append(f"RSI <code>{daily['rsi_9']:.0f}</code>")
+        if daily.get("pct_b") is not None:
+            d_parts.append(f"%B <code>{daily['pct_b']:.2f}</code>")
+        if daily.get("sma_20") is not None:
+            d_parts.append(f"20D <code>{daily['sma_20']:.2f}</code>")
+        daily_line = f"• Daily: {d_head}" + (" · " + " · ".join(d_parts) if d_parts else "")
+
+        mr_block = f"🎯 <b>Mean Reversion (H27)</b>\n{intra_line}\n{daily_line}\n\n"
+
     # Format ICE report date badge (e.g. "2026-12-14" -> "Dec 14")
     as_of_raw = data.get("as_of_report_date", "")
     try:
@@ -132,7 +182,7 @@ def format_telegram_html(data: dict, is_forced: bool = False) -> str:
         f"{graded_line}"
     )
 
-    return header + prices_block + inventory_block
+    return header + prices_block + mr_block + inventory_block
 
 
 def run_telegram_update(force: bool = False, h_price: float | None = None,
@@ -180,8 +230,28 @@ def run_telegram_update(force: bool = False, h_price: float | None = None,
         if s_idx < samples - 1:
             time.sleep(sample_interval)
 
+    # Compute Multi-Timeframe Mean Reversion (Intraday 15m + Daily Swing)
+    mr_data = None
+    try:
+        from kcquant.charting import get_prev_day_range
+        from kcquant.cqg import extract_cqg_chart_studies
+        from kcquant.mean_reversion import evaluate_mean_reversion
+
+        pdr = get_prev_day_range("KCH27")
+        cqg_studies = extract_cqg_chart_studies(contract="KCH27")
+        mr_data = evaluate_mean_reversion(
+            live_price=result.get("kch27_price"),
+            prev_day_range=pdr,
+            contract="KCH27",
+            cqg_studies_15m=cqg_studies.get("intraday"),
+            cqg_studies_daily=cqg_studies.get("daily"),
+        )
+        result["mean_reversion"] = mr_data
+    except Exception as e:
+        print(f"[!] Mean reversion evaluation skipped: {e}", flush=True)
+
     # Generate 15-minute smooth price line chart
-    chart_path = generate_intraday_5m_chart()
+    chart_path = generate_intraday_5m_chart(mr_data=mr_data)
 
     msg_html = format_telegram_html(result, is_forced=force and not is_open)
     ctrl_kb = build_runner_control_keyboard(paused=is_bot_paused())

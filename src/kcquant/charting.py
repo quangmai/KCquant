@@ -549,74 +549,152 @@ def generate_intraday_5m_chart(
             subtitle_txt += f"   |   Ref: {ref_str}"
         fig.text(0.5, 0.932, subtitle_txt, fontsize=9.5, color="#b0bec5", ha="center", va="top")
 
-        # --- SUBPLOT 2: Actionable Calendar Spreads (Tight Auto-Zoom, No Zero Anchor) ---
-        sp_vals = []
-        df_hk = df.dropna(subset=["spread_hk"]) if "spread_hk" in df.columns else pd.DataFrame()
-        df_kn = df.dropna(subset=["spread_kn"]) if "spread_kn" in df.columns else pd.DataFrame()
+        # --- SUBPLOT 2: Dedicated Actionable H27/K27 Spread Range Tracker ---
+        df_hk = df.dropna(subset=["spread_hk"]).reset_index(drop=True) if "spread_hk" in df.columns else pd.DataFrame()
+
+        # Derive previous trading day H/K High/Low/Close directly from already-loaded df_raw
+        hk_pdh, hk_pdl, hk_pdc, hk_pdate_badge = None, None, None, ""
+        if "spread_hk" in df_raw.columns:
+            prior_hk = df_raw[df_raw["datetime_ny"].astype(str).str.slice(0, 10) < target_date_str].dropna(subset=["spread_hk"])
+            if not prior_hk.empty:
+                prev_hk_date = str(prior_hk["datetime_ny"].iloc[-1])[:10]
+                prev_hk_slice = prior_hk[prior_hk["datetime_ny"].astype(str).str.startswith(prev_hk_date)]["spread_hk"].astype(float)
+                if len(prev_hk_slice) > 0:
+                    # Reject single-tick DOM parse glitches (e.g., +77.75c outlier)
+                    med_hk = float(prev_hk_slice.median())
+                    clean_hk = prev_hk_slice[(prev_hk_slice - med_hk).abs() <= 5.0]
+                    if len(clean_hk) > 0:
+                        prev_hk_slice = clean_hk
+                    hk_pdh = round(float(prev_hk_slice.max()), 2)
+                    hk_pdl = round(float(prev_hk_slice.min()), 2)
+                    hk_pdc = round(float(prev_hk_slice.iloc[-1]), 2)
+                    try:
+                        hk_pdate_badge = datetime.strptime(prev_hk_date, "%Y-%m-%d").strftime("%b %d")
+                    except Exception:
+                        hk_pdate_badge = prev_hk_date
 
         if not df_hk.empty:
-            sp_vals.extend([float(df_hk["spread_hk"].min()), float(df_hk["spread_hk"].max())])
+            hk_vals = [float(df_hk["spread_hk"].min()), float(df_hk["spread_hk"].max())]
+            if hk_pdh is not None:
+                hk_vals.append(hk_pdh)
+            if hk_pdl is not None:
+                hk_vals.append(hk_pdl)
+            sp_lo, sp_hi = min(hk_vals), max(hk_vals)
+            sp_pad = max(0.25, (sp_hi - sp_lo) * 0.24)
+            ax2.set_ylim(sp_lo - sp_pad, sp_hi + sp_pad)
+
+            hk_open = float(df_hk["spread_hk"].iloc[0])
+            hk_last = float(df_hk["spread_hk"].iloc[-1])
+
+            # Previous Day H/K High / Low band & reference lines
+            if hk_pdh is not None and hk_pdl is not None and hk_pdh >= hk_pdl:
+                ax2.axhspan(hk_pdl, hk_pdh, color="#ffffff", alpha=0.025, zorder=1)
+                ax2.axhline(hk_pdh, color=c_pdh, linestyle="--", linewidth=1.1, alpha=0.80, zorder=2)
+                ax2.axhline(hk_pdl, color=c_pdl, linestyle="--", linewidth=1.1, alpha=0.80, zorder=2)
+                ax2.text(
+                    x_min + timedelta(seconds=span_sec * 0.015), hk_pdh,
+                    f" H/K PDH ({hk_pdate_badge}): {hk_pdh:+.2f}¢ ",
+                    color=c_pdh, fontweight="bold", fontsize=7.8, va="bottom", ha="left",
+                    bbox=dict(boxstyle="round,pad=0.14", fc=panel_color, ec=c_pdh, lw=0.6, alpha=0.90),
+                    zorder=5
+                )
+                if hk_pdh > hk_pdl:
+                    ax2.text(
+                        x_min + timedelta(seconds=span_sec * 0.015), hk_pdl,
+                        f" H/K PDL ({hk_pdate_badge}): {hk_pdl:+.2f}¢ ",
+                        color=c_pdl, fontweight="bold", fontsize=7.8, va="top", ha="left",
+                        bbox=dict(boxstyle="round,pad=0.14", fc=panel_color, ec=c_pdl, lw=0.6, alpha=0.90),
+                        zorder=5
+                    )
+
+            # Session open reference line for momentum fill
+            ax2.axhline(hk_open, color="#78909c", linestyle=":", linewidth=1.0, alpha=0.70, zorder=2)
+
             x_hk = df_hk["dt"].apply(lambda t: t.timestamp()).values
             if len(x_hk) >= 4 and len(set(x_hk)) >= 4:
                 from scipy.interpolate import PchipInterpolator
-                xs = np.linspace(x_hk[0], x_hk[-1], 200)
+                xs = np.linspace(x_hk[0], x_hk[-1], 220)
                 xs_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in xs]
                 ys = PchipInterpolator(x_hk, df_hk["spread_hk"])(xs)
-                ax2.plot(xs_dt, ys, color=c_hk, linewidth=2.3, label="H27 / K27 Spread", zorder=4)
-                ax2.scatter(df_hk["dt"], df_hk["spread_hk"], color=c_hk, s=22, marker="s", zorder=5)
+                ax2.plot(xs_dt, ys, color=c_hk, linewidth=2.4, zorder=4)
+                ax2.fill_between(xs_dt, ys, hk_open, where=(ys >= hk_open), interpolate=True, color=c_hk, alpha=0.14, zorder=2)
+                ax2.fill_between(xs_dt, ys, hk_open, where=(ys < hk_open), interpolate=True, color=c_pdl, alpha=0.14, zorder=2)
+                ax2.scatter(df_hk["dt"], df_hk["spread_hk"], color=c_hk, s=24, marker="s", zorder=5, edgecolors=bg_color, linewidths=0.5)
             else:
-                ax2.plot(df_hk["dt"], df_hk["spread_hk"], color=c_hk, linewidth=2.3, label="H27 / K27 Spread", marker="s", markersize=4, zorder=4)
+                ax2.plot(df_hk["dt"], df_hk["spread_hk"], color=c_hk, linewidth=2.4, marker="s", markersize=4, zorder=4)
 
-            hk_chg = float(df_hk["spread_hk"].iloc[-1]) - float(df_hk["spread_hk"].iloc[0])
+            # Mark H/K Session High & Low
+            if len(df_hk) >= 2:
+                hk_hi_idx = df_hk["spread_hk"].idxmax()
+                hk_lo_idx = df_hk["spread_hk"].idxmin()
+                hk_hi_val = float(df_hk.loc[hk_hi_idx, "spread_hk"])
+                hk_lo_val = float(df_hk.loc[hk_lo_idx, "spread_hk"])
+                if hk_hi_val > hk_lo_val:
+                    ax2.annotate(
+                        f"{hk_hi_val:+.2f}",
+                        xy=(df_hk.loc[hk_hi_idx, "dt"], hk_hi_val),
+                        xytext=(0, 7), textcoords="offset points",
+                        color="#b9f6ca", fontsize=7.8, fontweight="bold", ha="center", va="bottom", zorder=6
+                    )
+                    ax2.annotate(
+                        f"{hk_lo_val:+.2f}",
+                        xy=(df_hk.loc[hk_lo_idx, "dt"], hk_lo_val),
+                        xytext=(0, -9), textcoords="offset points",
+                        color="#ff8a80", fontsize=7.8, fontweight="bold", ha="center", va="top", zorder=6
+                    )
+
+            # Live H/K callout pill with intraday change from open
+            hk_chg = hk_last - hk_open
             hk_chg_str = f" ({hk_chg:+.2f})" if len(df_hk) >= 2 else ""
             ax2.annotate(
-                f"H/K {latest_hk:+.2f}¢{hk_chg_str}",
-                xy=(df_hk["dt"].iloc[-1], float(df_hk["spread_hk"].iloc[-1])),
+                f"H/K {hk_last:+.2f}¢{hk_chg_str}",
+                xy=(df_hk["dt"].iloc[-1], hk_last),
                 xytext=(10, 0), textcoords="offset points",
-                color=c_hk, fontweight="bold", fontsize=9.2, va="center", ha="left",
-                bbox=dict(boxstyle="round,pad=0.25", fc="#18202c", ec=c_hk, lw=1.0, alpha=0.95),
-                zorder=6
+                color=c_hk, fontweight="bold", fontsize=9.5, va="center", ha="left",
+                bbox=dict(boxstyle="round,pad=0.28", fc="#18202c", ec=c_hk, lw=1.2, alpha=0.96),
+                zorder=7
             )
 
-        if not df_kn.empty:
-            sp_vals.extend([float(df_kn["spread_kn"].min()), float(df_kn["spread_kn"].max())])
-            x_kn = df_kn["dt"].apply(lambda t: t.timestamp()).values
-            if len(x_kn) >= 4 and len(set(x_kn)) >= 4:
-                from scipy.interpolate import PchipInterpolator
-                xs = np.linspace(x_kn[0], x_kn[-1], 200)
-                xs_dt = [pd.to_datetime(ts, unit="s", utc=True).tz_convert(NY_TZ) for ts in xs]
-                ys = PchipInterpolator(x_kn, df_kn["spread_kn"])(xs)
-                ax2.plot(xs_dt, ys, color=c_kn, linewidth=2.1, label="K27 / N27 Spread", zorder=4)
-                ax2.scatter(df_kn["dt"], df_kn["spread_kn"], color=c_kn, s=20, marker="^", zorder=5)
-            else:
-                ax2.plot(df_kn["dt"], df_kn["spread_kn"], color=c_kn, linewidth=2.1, label="K27 / N27 Spread", marker="^", markersize=5, zorder=4)
+            # Top-right H/K Range HUD
+            if hk_pdh is not None and hk_pdl is not None and hk_pdh > hk_pdl:
+                if hk_last > hk_pdh:
+                    hk_hud = f"▲ H/K BREAKOUT +{hk_last - hk_pdh:.2f}¢"
+                    hk_hud_c = c_pdh
+                elif hk_last < hk_pdl:
+                    hk_hud = f"▼ H/K BREAKDOWN {hk_last - hk_pdl:.2f}¢"
+                    hk_hud_c = c_pdl
+                else:
+                    hk_pct = int(round((hk_last - hk_pdl) / (hk_pdh - hk_pdl) * 100))
+                    hk_hud = f"● {hk_pct}% IN PREV H/K RANGE"
+                    hk_hud_c = c_hk
+                ax2.text(
+                    0.988, 0.93, hk_hud,
+                    transform=ax2.transAxes,
+                    color=hk_hud_c, fontweight="bold", fontsize=8.5,
+                    ha="right", va="top",
+                    bbox=dict(boxstyle="round,pad=0.25", fc="#18202c", ec=hk_hud_c, lw=1.0, alpha=0.94),
+                    zorder=7
+                )
 
-            kn_chg = float(df_kn["spread_kn"].iloc[-1]) - float(df_kn["spread_kn"].iloc[0])
-            kn_chg_str = f" ({kn_chg:+.2f})" if len(df_kn) >= 2 else ""
-            ax2.annotate(
-                f"K/N {latest_kn:+.2f}¢{kn_chg_str}",
-                xy=(df_kn["dt"].iloc[-1], float(df_kn["spread_kn"].iloc[-1])),
-                xytext=(10, 0), textcoords="offset points",
-                color=c_kn, fontweight="bold", fontsize=9.2, va="center", ha="left",
-                bbox=dict(boxstyle="round,pad=0.25", fc="#18202c", ec=c_kn, lw=1.0, alpha=0.95),
-                zorder=6
-            )
+        # Compact Panel 2 header strip showing K/N & H/K/N Butterfly without compressing H/K axis
+        sp_title_parts = ["H27/K27 Spread Range"]
+        if latest_kn is not None:
+            sp_title_parts.append(f"Ref K/N {latest_kn:+.2f}¢")
+            if latest_hk is not None:
+                fly_val = round(latest_hk - latest_kn, 2)
+                sp_title_parts.append(f"H/K/N Fly {fly_val:+.2f}¢")
+        ax2.set_title("   ·   ".join(sp_title_parts), fontsize=9.2, fontweight="bold", color="#b0bec5", loc="left", pad=5)
 
-        if sp_vals:
-            sp_lo, sp_hi = min(sp_vals), max(sp_vals)
-            sp_pad = max(0.45, (sp_hi - sp_lo) * 0.25)
-            ax2.set_ylim(sp_lo - sp_pad, sp_hi + sp_pad)
-
-        ax2.set_ylabel("Spread (¢/lb)", fontsize=10, color="#cfd8dc", labelpad=8)
+        ax2.set_ylabel("H/K Spread (¢/lb)", fontsize=10, color=c_hk, labelpad=8)
+        ax2.tick_params(axis="y", colors="#b9f6ca", labelsize=9)
         ax2.grid(True, color=grid_color, linestyle="--", linewidth=0.65, alpha=0.75)
-        ax2.legend(loc="lower left", framealpha=0.88, facecolor=bg_color, edgecolor=grid_color, fontsize=8.8)
 
         # Clean X-axis formatting (no colliding footer)
         ax2.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M ET"))
         ax2.set_xlim(x_min, x_max)
         ax2.set_xlabel(f"NY Time (ET) · {interval_minutes}m Resampled", fontsize=9.5, color="#90a4ae", labelpad=8)
 
-        fig.subplots_adjust(top=0.885, bottom=0.09, left=0.08, right=0.96, hspace=0.10)
+        fig.subplots_adjust(top=0.885, bottom=0.09, left=0.08, right=0.92, hspace=0.18)
         out_img.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(out_img, facecolor=fig.get_facecolor(), edgecolor="none", dpi=130, bbox_inches="tight")
 

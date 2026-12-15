@@ -282,3 +282,94 @@ def test_priority_alert_cooldown_and_formatting(tmp_path):
 
     # 65 mins later -> cooldown expired, eligible again
     assert select_mr_priority_alert(mr_data, state_file=state_file, now_utc=t0 + timedelta(minutes=65)) is not None
+
+
+def test_hk_spread_mr_sell_and_buy_with_inventory_bias():
+    from kcquant.mean_reversion import evaluate_hk_spread_mr
+
+    dates = pd.date_range("2026-11-15", periods=15, freq="B")
+    # Stable spread around +8.0c (std ~0.4c), then stretches to +10.2c while cert stocks rise -> SELL H/K
+    spread_df = pd.DataFrame({
+        "date": [d.strftime("%Y-%m-%d") for d in dates],
+        "close": [8.0 + ((-1) ** i) * 0.4 for i in range(14)] + [10.2],
+    })
+    sell_res = evaluate_hk_spread_mr(
+        spread_df,
+        live_spread_hk=10.2,
+        inventory_data={"certified_stock_delta_bags": 12995, "pipeline_delta_bags": 5000},
+    )
+    assert sell_res["signal"] == "SELL H/K"
+    assert sell_res["inv_bias"] == "BEAR_SPREAD"
+    assert sell_res["z_score"] >= 2.0
+    assert sell_res["plan"] is not None
+    assert sell_res["plan"]["actionable"] is True
+    assert sell_res["plan"]["target"] < 10.2
+    assert sell_res["plan"]["stop"] > 10.2
+
+    # Stretches cheap to +5.8c while cert stocks drain -> BUY H/K
+    spread_low = pd.DataFrame({
+        "date": [d.strftime("%Y-%m-%d") for d in dates],
+        "close": [8.0 + ((-1) ** i) * 0.4 for i in range(14)] + [5.8],
+    })
+    buy_res = evaluate_hk_spread_mr(
+        spread_low,
+        live_spread_hk=5.8,
+        inventory_data={"certified_stock_delta_bags": -8500, "pipeline_delta_bags": -12000},
+    )
+    assert buy_res["signal"] == "BUY H/K"
+    assert buy_res["inv_bias"] == "BULL_SPREAD"
+    assert buy_res["z_score"] <= -2.0
+    assert buy_res["plan"] is not None and buy_res["plan"]["actionable"] is True
+
+
+def test_hk_spread_history_rejects_dom_glitches_and_alerts(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from kcquant.mean_reversion import update_daily_spread_history
+    from telegram_kc_bot import format_mr_priority_alert_html, select_mr_priority_alert
+
+    # Inject a +77.75c DOM glitch alongside normal +8.20c bars
+    intraday = pd.DataFrame({
+        "datetime_ny": ["2026-12-10 05:00", "2026-12-10 05:15", "2026-12-10 05:30"],
+        "spread_hk": [8.10, 77.75, 8.20],
+    })
+    out_csv = tmp_path / "spread_hk.csv"
+    df = update_daily_spread_history(intraday_df=intraday, spread_csv=out_csv)
+    assert len(df) == 1
+    assert df.iloc[0]["close"] == 8.20
+    assert df.iloc[0]["high"] == 8.20
+
+    # Verify hk_spread priority alert selection and formatting
+    mr_data = {
+        "intraday": {"plan": None},
+        "daily": {"plan": None},
+        "hk_spread": {
+            "signal": "SELL H/K",
+            "score": 2,
+            "max_score": 2,
+            "mean_20": 8.15,
+            "inv_label": "Cert Bear",
+            "reasons": ["H/K +2.4σ", "Cert Rising"],
+            "plan": {
+                "timeframe": "hk_spread",
+                "direction": "SHORT",
+                "entry": 10.20,
+                "target": 8.15,
+                "stop": 10.95,
+                "rr": 2.73,
+                "actionable": True,
+                "skip_reason": None,
+            },
+        },
+    }
+    alert = select_mr_priority_alert(
+        mr_data,
+        state_file=tmp_path / "alert_state.json",
+        now_utc=datetime(2026, 12, 15, 14, 0, tzinfo=ZoneInfo("UTC")),
+    )
+    assert alert is not None and alert["timeframe"] == "hk_spread"
+    html = format_mr_priority_alert_html(alert, {"kch27_price": 276.0, "spread_hk_cents": 10.20})
+    assert "SELL H/K" in html
+    assert "H/K Spread" in html
+    assert "Cert Bear" in html
+    assert "+10.20" in html

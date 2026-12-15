@@ -1,0 +1,10 @@
+{
+  "last_alerts": {
+    "hk_spread:SHORT": {
+      "timestamp_utc": "2026-12-15T14:25:35.952397+00:00",
+      "signal": "SELL H/K",
+      "entry": 8.9,
+      "rr": 1.85
+    }
+  }
+}

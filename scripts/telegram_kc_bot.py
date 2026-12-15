@@ -133,6 +133,12 @@ def format_telegram_html(data: dict, is_forced: bool = False) -> str:
             i_parts.append(f"<code>{intra['z_score']:+.1f}σ</code>")
         if intra.get("target") is not None:
             i_parts.append(f"Tgt <code>{intra['target']:.2f}</code>")
+        i_plan = intra.get("plan")
+        if isinstance(i_plan, dict):
+            if i_plan.get("actionable"):
+                i_parts.append(f"Stop <code>{i_plan['stop']:.2f}</code> (<code>{i_plan['rr']:.1f}R</code>)")
+            elif i_plan.get("skip_reason"):
+                i_parts.append(f"<i>{i_plan['skip_reason']}</i>")
         intra_line = f"• 15m: {i_head}" + (" · " + " · ".join(i_parts) if i_parts else "")
 
         d_sig = daily.get("signal", "NEUTRAL")
@@ -264,6 +270,11 @@ def run_telegram_update(force: bool = False, h_price: float | None = None,
     else:
         success, res_str = send_telegram_message(msg_html, reply_markup=ctrl_kb)
 
+    # Fire distinct event-driven priority alert only when a live, high-R:R MR entry triggers
+    priority_alert_sent = False
+    if result.get("cqg_ok", True) and mr_data:
+        priority_alert_sent = maybe_dispatch_mr_priority_alert(mr_data, result)
+
     # Log to jsonl
     log_file = monitor_dir / "kc_telegram_log.jsonl"
     with open(log_file, "a") as f:
@@ -274,6 +285,7 @@ def run_telegram_update(force: bool = False, h_price: float | None = None,
             "telegram_sent": success,
             "telegram_result": res_str,
             "chart_attached": bool(chart_path and chart_path.exists()),
+            "priority_alert_sent": priority_alert_sent,
             "spread_hk_cents": result["spread_hk_cents"],
             "spread_kn_cents": result["spread_kn_cents"]
         }
@@ -285,7 +297,157 @@ def run_telegram_update(force: bool = False, h_price: float | None = None,
 
 
 CONTROL_STATE_FILE = ROOT / "output" / "monitor" / "bot_control_state.json"
+MR_ALERT_STATE_FILE = ROOT / "output" / "monitor" / "mr_alert_state.json"
 _PROCESSED_CALLBACK_IDS: set[str] = set()
+
+
+def _load_mr_alert_state(state_file: Path | None = None) -> dict:
+    path = state_file or MR_ALERT_STATE_FILE
+    if not path.exists():
+        return {"last_alerts": {}}
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("last_alerts"), dict):
+            return data
+    except Exception:
+        pass
+    return {"last_alerts": {}}
+
+
+def select_mr_priority_alert(
+    mr_data: dict | None,
+    *,
+    state_file: Path | None = None,
+    now_utc: datetime | None = None,
+    cooldown_15m_min: int = 60,
+    cooldown_daily_min: int = 360,
+) -> dict | None:
+    """Return an actionable priority alert payload if a setup passes R:R + cooldown guardrails."""
+    if not isinstance(mr_data, dict):
+        return None
+
+    now = now_utc or datetime.now(ZoneInfo("UTC"))
+    state = _load_mr_alert_state(state_file)
+    last_alerts = state.get("last_alerts", {})
+
+    intra = mr_data.get("intraday") or {}
+    daily = mr_data.get("daily") or {}
+
+    candidates = [
+        ("15m", intra, cooldown_15m_min),
+        ("daily", daily, cooldown_daily_min),
+    ]
+    for tf, layer, cd_min in candidates:
+        plan = layer.get("plan")
+        if not isinstance(plan, dict) or not plan.get("actionable"):
+            continue
+        direction = plan.get("direction", "NEUTRAL")
+        key = f"{tf}:{direction}"
+        prev = last_alerts.get(key)
+        if isinstance(prev, dict) and prev.get("timestamp_utc"):
+            try:
+                prev_dt = datetime.fromisoformat(prev["timestamp_utc"])
+                elapsed_min = (now - prev_dt).total_seconds() / 60.0
+                if elapsed_min < cd_min:
+                    continue
+            except Exception:
+                pass
+        return {
+            "key": key,
+            "timeframe": tf,
+            "signal": layer.get("signal", f"{direction} FADE"),
+            "score": layer.get("score", 0),
+            "max_score": layer.get("max_score", 4 if tf == "15m" else 3),
+            "plan": plan,
+            "reasons": layer.get("reasons", []),
+            "intraday": intra,
+            "daily": daily,
+        }
+
+    return None
+
+
+def record_mr_priority_alert(
+    alert: dict,
+    *,
+    state_file: Path | None = None,
+    now_utc: datetime | None = None,
+) -> None:
+    """Persist last alert timestamp to enforce per-direction cooldown across runner handovers."""
+    path = state_file or MR_ALERT_STATE_FILE
+    now = now_utc or datetime.now(ZoneInfo("UTC"))
+    state = _load_mr_alert_state(path)
+    state.setdefault("last_alerts", {})[alert["key"]] = {
+        "timestamp_utc": now.isoformat(),
+        "signal": alert.get("signal"),
+        "entry": alert.get("plan", {}).get("entry"),
+        "rr": alert.get("plan", {}).get("rr"),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(state, f, indent=2)
+
+
+def format_mr_priority_alert_html(alert: dict, data: dict) -> str:
+    """Format a high-signal priority Telegram HTML alert with Entry / Target / Stop / R:R."""
+    tf = alert["timeframe"]
+    tf_label = "15m" if tf == "15m" else "Daily"
+    sig = alert["signal"]
+    score = alert["score"]
+    max_score = alert["max_score"]
+    plan = alert["plan"]
+    daily = alert.get("daily") or {}
+    intra = alert.get("intraday") or {}
+
+    dir_icon = "🟢" if plan["direction"] == "LONG" else "🔴"
+    header = f"🚨 <b>MR ENTRY ALERT · {dir_icon} {sig} ({score}/{max_score} · {tf_label})</b>\n\n"
+
+    price_line = (
+        f"⭐ <b>H27: <code>{data.get('kch27_price', plan['entry']):.2f}¢</code></b>  |  "
+        f"H/K <code>{data.get('spread_hk_cents', 0.0):+.2f}</code>\n"
+    )
+    plan_line = (
+        f"📐 <b>Plan:</b> Entry <code>{plan['entry']:.2f}</code> → "
+        f"Tgt <code>{plan['target']:.2f}</code> · "
+        f"Stop <code>{plan['stop']:.2f}</code> "
+        f"(<b><code>{plan['rr']:.1f}R</code></b>)\n"
+    )
+
+    reasons = alert.get("reasons") or []
+    if not reasons:
+        # Build concise daily trigger summary
+        if daily.get("pct_b") is not None:
+            reasons.append(f"%B {daily['pct_b']:.2f}")
+        if daily.get("rsi_9") is not None:
+            reasons.append(f"RSI {daily['rsi_9']:.0f}")
+        if daily.get("dist_atr") is not None:
+            reasons.append(f"{daily['dist_atr']:+.1f}×ATR")
+    trig_line = f"📊 <b>Triggers:</b> {' · '.join(reasons)}\n" if reasons else ""
+
+    adx_txt = f" (ADX <code>{daily['adx_10']:.0f}</code>)" if daily.get("adx_10") is not None else ""
+    regime_line = f"🛡️ <b>Regime:</b> Daily {daily.get('regime', 'RANGE').title()}{adx_txt}"
+    if tf == "15m" and intra.get("anchor") is not None:
+        regime_line += f" · {intra.get('anchor_label', 'Mean')} <code>{intra['anchor']:.2f}</code>"
+
+    return header + price_line + plan_line + trig_line + regime_line
+
+
+def maybe_dispatch_mr_priority_alert(
+    mr_data: dict | None,
+    data: dict,
+    *,
+    state_file: Path | None = None,
+) -> bool:
+    """Send a priority MR alert if an actionable setup passes R:R and cooldown checks."""
+    alert = select_mr_priority_alert(mr_data, state_file=state_file)
+    if not alert:
+        return False
+    msg = format_mr_priority_alert_html(alert, data)
+    ok, _ = send_telegram_message(msg)
+    if ok:
+        record_mr_priority_alert(alert, state_file=state_file)
+    return ok
 
 
 def is_bot_paused(state_file: Path | None = None) -> bool:

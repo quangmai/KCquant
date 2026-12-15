@@ -178,3 +178,107 @@ def test_telegram_html_includes_mr_and_stays_under_caption_limit(tmp_path):
     assert "15m:" in html
     assert "Daily:" in html
     assert len(html) < 1024
+
+
+def test_trade_plan_rr_guardrail_and_trend_suppression():
+    from kcquant.mean_reversion import build_mr_trade_plan
+
+    # Good 15m short fade: Entry 278.90, HOD 279.40, Target 275.40 -> Stop ~280.25 -> Reward 3.50 / Risk 1.35 = ~2.6R
+    good = build_mr_trade_plan(
+        timeframe="15m",
+        direction="SHORT",
+        entry=278.90,
+        target=275.40,
+        hod=279.40,
+        daily_atr=4.8,
+        session_std=0.80,
+        daily_regime="RANGE",
+    )
+    assert good is not None
+    assert good["actionable"] is True
+    assert good["rr"] >= 2.0
+    assert good["stop"] > 279.40
+
+    # Cramped fade (low R:R < 1.5R) -> suppressed
+    cramped = build_mr_trade_plan(
+        timeframe="15m",
+        direction="SHORT",
+        entry=276.00,
+        target=275.30,
+        hod=276.80,
+        daily_atr=5.0,
+        session_std=0.80,
+        daily_regime="RANGE",
+    )
+    assert cramped is not None
+    assert cramped["actionable"] is False
+    assert "Low R:R" in (cramped["skip_reason"] or "")
+
+    # Trend day -> always suppressed
+    trend = build_mr_trade_plan(
+        timeframe="15m",
+        direction="SHORT",
+        entry=278.90,
+        target=275.40,
+        hod=279.40,
+        daily_atr=4.8,
+        daily_regime="TREND",
+    )
+    assert trend is not None
+    assert trend["actionable"] is False
+    assert "Trend Day" in (trend["skip_reason"] or "")
+
+
+def test_priority_alert_cooldown_and_formatting(tmp_path):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from telegram_kc_bot import (
+        format_mr_priority_alert_html,
+        record_mr_priority_alert,
+        select_mr_priority_alert,
+    )
+
+    state_file = tmp_path / "mr_alert_state.json"
+    t0 = datetime(2026, 12, 15, 13, 0, tzinfo=ZoneInfo("UTC"))
+
+    mr_data = {
+        "intraday": {
+            "signal": "SHORT FADE",
+            "direction": "SHORT",
+            "score": 3,
+            "max_score": 4,
+            "anchor": 275.40,
+            "anchor_label": "VWAP",
+            "reasons": ["%B 1.02", "RSI 74", "+2.1σ", "PDH Sweep"],
+            "plan": {
+                "timeframe": "15m",
+                "direction": "SHORT",
+                "entry": 278.90,
+                "target": 275.40,
+                "stop": 280.15,
+                "rr": 2.8,
+                "actionable": True,
+                "skip_reason": None,
+            },
+        },
+        "daily": {"regime": "RANGE", "adx_10": 17.0, "plan": None},
+    }
+
+    # First check -> fires!
+    alert = select_mr_priority_alert(mr_data, state_file=state_file, now_utc=t0)
+    assert alert is not None
+    assert alert["timeframe"] == "15m"
+    assert alert["plan"]["rr"] == 2.8
+
+    html = format_mr_priority_alert_html(alert, {"kch27_price": 278.90, "spread_hk_cents": 9.15})
+    assert "MR ENTRY ALERT" in html
+    assert "2.8R" in html
+    assert "Stop <code>280.15</code>" in html
+    assert "VWAP" in html
+
+    # Record alert -> 30 mins later must be suppressed by 60m cooldown
+    record_mr_priority_alert(alert, state_file=state_file, now_utc=t0)
+    assert select_mr_priority_alert(mr_data, state_file=state_file, now_utc=t0 + timedelta(minutes=30)) is None
+
+    # 65 mins later -> cooldown expired, eligible again
+    assert select_mr_priority_alert(mr_data, state_file=state_file, now_utc=t0 + timedelta(minutes=65)) is not None

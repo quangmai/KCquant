@@ -332,9 +332,9 @@ def evaluate_intraday_mr(
     pdl = float(prev_day_range["low"]) if prev_day_range and prev_day_range.get("low") else None
     pdc = float(prev_day_range["close"]) if prev_day_range and prev_day_range.get("close") else None
 
+    hod = float(session_prices.max()) if len(session_prices) > 0 else current_price
+    lod = float(session_prices.min()) if len(session_prices) > 0 else current_price
     if len(session_prices) >= 2:
-        hod = float(session_prices.max())
-        lod = float(session_prices.min())
         if pdh is not None and hod > pdh and current_price <= pdh:
             sweep = "BEAR_SWEEP"
         elif pdl is not None and lod < pdl and current_price >= pdl:
@@ -420,6 +420,10 @@ def evaluate_intraday_mr(
         "direction": direction,
         "score": score,
         "max_score": 4,
+        "entry": round(float(current_price), 2),
+        "hod": round(float(hod), 2),
+        "lod": round(float(lod), 2),
+        "session_std": round(float(session_std), 3),
         "rsi_9": rsi_9,
         "pct_b": pct_b,
         "anchor": anchor,
@@ -545,6 +549,70 @@ def evaluate_daily_mr(
 
 
 # ---------------------------------------------------------------------------
+# Execution Guardrails: Stop / Target / R:R Filter
+# ---------------------------------------------------------------------------
+
+def build_mr_trade_plan(
+    timeframe: str,
+    direction: str,
+    entry: float | None,
+    target: float | None,
+    *,
+    hod: float | None = None,
+    lod: float | None = None,
+    daily_atr: float | None = None,
+    session_std: float | None = None,
+    daily_regime: str = "RANGE",
+    min_rr: float = 1.5,
+    min_reward_cents: float = 0.40,
+) -> dict | None:
+    """Build Stop / Target / R:R execution guardrail for an active fade setup."""
+    if direction not in ("LONG", "SHORT") or entry is None or target is None:
+        return None
+
+    e = float(entry)
+    t = float(target)
+    if timeframe == "15m":
+        atr_buf = (0.25 * float(daily_atr)) if (daily_atr and daily_atr > 0) else 1.10
+        std_buf = float(session_std) if (session_std and session_std > 0) else 0.75
+        buf = max(0.60, min(atr_buf, max(std_buf, 0.85)))
+        if direction == "SHORT":
+            extreme = max(e, float(hod) if hod is not None else e)
+            stop = round(extreme + buf, 2)
+        else:
+            extreme = min(e, float(lod) if lod is not None else e)
+            stop = round(extreme - buf, 2)
+    else:
+        buf = float(daily_atr) if (daily_atr and daily_atr > 0) else 4.0
+        stop = round(e + buf, 2) if direction == "SHORT" else round(e - buf, 2)
+
+    reward = round((e - t) if direction == "SHORT" else (t - e), 2)
+    risk = round((stop - e) if direction == "SHORT" else (e - stop), 2)
+    rr = round(reward / risk, 2) if (risk > 0.05 and reward > 0) else 0.0
+
+    skip_reason = None
+    if daily_regime == "TREND":
+        skip_reason = "Trend Day (Daily ADX >= 28)"
+    elif reward < min_reward_cents:
+        skip_reason = f"Too close to mean ({reward:.2f}¢)"
+    elif rr < min_rr:
+        skip_reason = f"Low R:R ({rr:.1f}R < {min_rr:.1f}R)"
+
+    return {
+        "timeframe": timeframe,
+        "direction": direction,
+        "entry": round(e, 2),
+        "target": round(t, 2),
+        "stop": stop,
+        "reward_cents": max(0.0, reward),
+        "risk_cents": max(0.0, risk),
+        "rr": rr,
+        "actionable": skip_reason is None,
+        "skip_reason": skip_reason,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Unified Multi-Timeframe Entrypoint
 # ---------------------------------------------------------------------------
 
@@ -556,8 +624,9 @@ def evaluate_mean_reversion(
     contract: str = "KCH27",
     cqg_studies_15m: dict | None = None,
     cqg_studies_daily: dict | None = None,
+    min_rr: float = 1.5,
 ) -> dict:
-    """Compute both Intraday 15m and Daily Swing Mean Reversion signals."""
+    """Compute both Intraday 15m and Daily Swing Mean Reversion signals with R:R guardrails."""
     csv_path = intraday_csv or (ROOT / "output" / "monitor" / "kc_cqg_intraday_5m.csv")
     intraday_df = pd.DataFrame()
     if csv_path.exists() and csv_path.stat().st_size > 0:
@@ -586,13 +655,45 @@ def evaluate_mean_reversion(
         cqg_studies=cqg_studies_daily,
     )
 
+    # Attach execution plan (Entry / Target / Stop / R:R) when a fade signal triggers
+    intraday["plan"] = None
+    if intraday["score"] >= 3 and intraday["direction"] in ("LONG", "SHORT"):
+        intraday["plan"] = build_mr_trade_plan(
+            timeframe="15m",
+            direction=intraday["direction"],
+            entry=intraday.get("entry") or live_price,
+            target=intraday.get("target"),
+            hod=intraday.get("hod"),
+            lod=intraday.get("lod"),
+            daily_atr=daily.get("atr_10"),
+            session_std=intraday.get("session_std"),
+            daily_regime=daily.get("regime", "RANGE"),
+            min_rr=min_rr,
+        )
+
+    daily["plan"] = None
+    if daily["score"] >= 2 and daily["direction"] in ("LONG", "SHORT"):
+        daily["plan"] = build_mr_trade_plan(
+            timeframe="daily",
+            direction=daily["direction"],
+            entry=live_price if (live_price is not None and live_price > 50.0) else intraday.get("entry"),
+            target=daily.get("target"),
+            daily_atr=daily.get("atr_10"),
+            daily_regime=daily.get("regime", "RANGE"),
+            min_rr=min_rr,
+        )
+
     # Combined headline badge for chart HUD
     if daily["regime"] == "TREND" and intraday["score"] >= 2:
         combined_badge = f"MR: NO FADE (ADX {daily['adx_10']:.0f})"
     elif intraday["score"] >= 3:
-        combined_badge = f"MR 15m: {intraday['signal']} ({intraday['score']}/4)"
+        plan = intraday.get("plan")
+        rr_tag = f" · {plan['rr']:.1f}R" if (plan and plan.get("actionable")) else ""
+        combined_badge = f"MR 15m: {intraday['signal']} ({intraday['score']}/4{rr_tag})"
     elif daily["score"] >= 2 and daily["regime"] != "TREND":
-        combined_badge = f"MR Daily: {daily['signal']} ({daily['score']}/3)"
+        plan = daily.get("plan")
+        rr_tag = f" · {plan['rr']:.1f}R" if (plan and plan.get("actionable")) else ""
+        combined_badge = f"MR Daily: {daily['signal']} ({daily['score']}/3{rr_tag})"
     elif intraday["score"] == 2:
         combined_badge = f"MR 15m: {intraday['signal']} (2/4)"
     else:

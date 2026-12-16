@@ -48,6 +48,11 @@ def record_cqg_intraday_snapshot(data: dict, csv_path: Path | None = None) -> Pa
     spread_hk = float(data.get("spread_hk_cents", round(kch27 - kck27, 2)))
     spread_kn = float(data.get("spread_kn_cents", round(kck27 - kcn27, 2)))
 
+    # Guard: never persist corrupted outright quotes (e.g., spread price 9.05c misparsed as outright)
+    if not (80.0 <= kch27 <= 600.0 and 80.0 <= kck27 <= 600.0):
+        logger.warning(f"Skipping corrupted intraday snapshot: H27={kch27}, K27={kck27}")
+        return path
+
     new_row = {
         "datetime_ny": bucket_str,
         "timestamp": int(bucket_dt.timestamp()),
@@ -113,6 +118,8 @@ def get_prev_day_range(contract: str = "KCH27", target_date: str | None = None) 
                 cached.get("trading_date") == str(current_trading_date)
                 and cached.get("date") != str(current_trading_date)
                 and "high" in cached and "low" in cached
+                and 80.0 <= float(cached["low"]) <= float(cached["high"]) <= 600.0
+                and (float(cached["high"]) - float(cached["low"])) <= 40.0
             ):
                 return cached
         except Exception:
@@ -128,8 +135,16 @@ def get_prev_day_range(contract: str = "KCH27", target_date: str | None = None) 
                 prior_df = df_hist[df_hist["trade_date"] < str(current_trading_date)].dropna(subset=[col_key])
                 if not prior_df.empty:
                     prev_date_str = str(prior_df["trade_date"].iloc[-1])
-                    day_slice = prior_df[prior_df["trade_date"] == prev_date_str][col_key].astype(float)
+                    day_slice = pd.to_numeric(
+                        prior_df[prior_df["trade_date"] == prev_date_str][col_key], errors="coerce"
+                    ).dropna()
+                    # Reject obvious DOM parse glitches (e.g., 9.05c spread price misread as outright)
+                    day_slice = day_slice[(day_slice >= 80.0) & (day_slice <= 600.0)]
                     if len(day_slice) > 0:
+                        med = float(day_slice.median())
+                        clean_slice = day_slice[(day_slice - med).abs() <= 25.0]
+                        if len(clean_slice) > 0:
+                            day_slice = clean_slice
                         result = {
                             "contract": clean_sym,
                             "trading_date": str(current_trading_date),

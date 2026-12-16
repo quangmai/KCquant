@@ -327,6 +327,10 @@ def _extract_qss_quotes(
 
     for el in qss_elems:
         text = el.text
+        # Skip spread-mixed QSS widgets (e.g. Spread Trader containing KCES1H27)
+        # where numeric columns include calendar spread prices (~5-15c) before outrights.
+        if re.search(r"\bKCES\d", text):
+            continue
         # Matches KCEZ26 or F.US.KCEZ26
         sym_matches = re.findall(r"(?:F\.US\.)?(KCE[FGHJKMNQUVXZ]\d{1,2})\b", text)
         if not sym_matches:
@@ -350,6 +354,10 @@ def _extract_qss_quotes(
                     bid = float(chunk[1])
                     ask = float(chunk[2])
                     change = float(chunk[3])
+                    # Sanity check: outright KC Coffee 'C' futures trade well above 80c and below 600c
+                    # (rejects calendar spread prices like 9.05c if a mixed widget is ever parsed)
+                    if not (80.0 <= trade <= 600.0 and 80.0 <= bid <= 600.0 and 80.0 <= ask <= 600.0):
+                        continue
                     prev_close = round(trade - change, 2)
                     high = max(trade, bid, ask)
                     low = min(trade, bid, ask)

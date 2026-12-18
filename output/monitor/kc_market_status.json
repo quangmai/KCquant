@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-18T09:11:09.040466",
+  "timestamp": "2026-12-18T11:45:40.406631",
   "as_of_report_date": "2026-12-17",
   "kch27_price": 266.85,
   "kck27_price": 258.8,
@@ -24,7 +24,7 @@
   "last_grading_failed": 3026,
   "last_grading_rate": 72.4,
   "total_pipeline_bags": 490992,
-  "fetch_duration_ms": 519,
+  "fetch_duration_ms": 2627,
   "cqg_ok": false,
   "cqg_error": "CQG Desktop price fetch failed after 2 retries"
 }

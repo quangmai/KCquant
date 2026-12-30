@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-30T08:56:16.871495",
+  "timestamp": "2026-12-30T08:56:29.510730",
   "as_of_report_date": "2026-10-21",
   "kch27_price": 240.0,
   "kck27_price": 282.05,
@@ -24,7 +24,7 @@
   "last_grading_failed": 855,
   "last_grading_rate": 90.3,
   "total_pipeline_bags": 257764,
-  "fetch_duration_ms": 1337,
+  "fetch_duration_ms": 1330,
   "cqg_ok": true,
   "cqg_error": null
 }

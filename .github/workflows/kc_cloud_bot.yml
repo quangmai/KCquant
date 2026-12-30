@@ -77,7 +77,7 @@ jobs:
       - name: Sync Final State to Main Branch
         if: always()
         run: |
-          git add -f output/monitor/ || true
+          git add -f output/monitor/ data/fundamentals/ice_cert_stock/ || true
           git commit -m "Auto-sync monitor history at runner handover [skip ci]" || echo "No changes to commit"
           git pull --rebase origin main || true
           git push origin main || echo "Push skipped"

@@ -40,27 +40,47 @@ from fetch_cert_stocks import fetch
 
 
 _LAST_CERT_DOWNLOAD_TS: float = 0.0
-_CERT_DOWNLOAD_INTERVAL_SEC: float = 2700.0  # 45 minutes
+_CERT_DOWNLOAD_INTERVAL_SEC: float = 2700.0  # 45 minutes when fresh
+_CERT_RETRY_INTERVAL_SEC: float = 300.0      # 5 minutes if reports are stale
 
 
-def download_latest_reports(stock_dir: Path, days_back: int = 5, force_check: bool = False) -> list[pd.Timestamp]:
-    """Attempt to download recent daily reports up to today (throttled to avoid redundant 15m probes)."""
+def _has_recent_cert_report(stock_dir: Path, max_bday_lag: int = 4) -> bool:
+    """Return True if stock_dir already contains a valid .xls report within the last `max_bday_lag` business days."""
+    if not stock_dir.exists():
+        return False
+    today = pd.Timestamp.now().normalize()
+    recent = pd.date_range(end=today, periods=max_bday_lag, freq=KC.cal.bday)
+    for day in reversed(recent):
+        f = stock_dir / f"coffee_cert_stock_{day:%Y%m%d}.xls"
+        if f.exists() and f.stat().st_size > 0:
+            return True
+    return False
+
+
+def download_latest_reports(stock_dir: Path, days_back: int = 10, force_check: bool = False) -> list[pd.Timestamp]:
+    """Attempt to download recent daily ICE certified stock reports up to today.
+
+    Uses a 45-minute throttle when reports are already fresh, and a short 5-minute
+    retry window when local reports are stale (e.g., on a cold cloud runner).
+    """
     global _LAST_CERT_DOWNLOAD_TS
     import time
     now_ts = time.time()
-    if not force_check and (now_ts - _LAST_CERT_DOWNLOAD_TS) < _CERT_DOWNLOAD_INTERVAL_SEC:
+    is_fresh = _has_recent_cert_report(stock_dir)
+    min_interval = _CERT_DOWNLOAD_INTERVAL_SEC if is_fresh else _CERT_RETRY_INTERVAL_SEC
+    if not force_check and _LAST_CERT_DOWNLOAD_TS > 0 and (now_ts - _LAST_CERT_DOWNLOAD_TS) < min_interval:
         return []
 
     stock_dir.mkdir(parents=True, exist_ok=True)
     today = pd.Timestamp.now().normalize()
-    recent_bdays = pd.date_range(end=today, periods=days_back, freq=KC.cal.bday)
+    recent_bdays = pd.date_range(end=today, periods=max(days_back, 10), freq=KC.cal.bday)
     session = requests.Session()
     downloaded = []
 
     for day in recent_bdays:
         xls_file = stock_dir / f"coffee_cert_stock_{day:%Y%m%d}.xls"
-        if not xls_file.exists():
-            day_res, status, size = fetch(day, stock_dir, session, retries=1, timeout=4.0, verbose=False)
+        if not xls_file.exists() or xls_file.stat().st_size == 0:
+            day_res, status, size = fetch(day, stock_dir, session, retries=2, timeout=10.0, verbose=False)
             if status == "ok":
                 downloaded.append(day)
 

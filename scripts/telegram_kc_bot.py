@@ -222,7 +222,7 @@ def run_telegram_update(force: bool = False, h_price: float | None = None,
     monitor_dir = ROOT / "output" / "monitor"
 
     if not no_download:
-        download_latest_reports(stock_dir, days_back=7)
+        download_latest_reports(stock_dir, days_back=10)
 
     cert_df = load_cert_stocks(ROOT / "data" / "fundamentals")
 
@@ -655,7 +655,7 @@ def _run_git_sync_worker(commit_message: str) -> None:
         git_env["GIT_TERMINAL_PROMPT"] = "0"
 
         res = subprocess.run(
-            ["git", "status", "--porcelain", "output/monitor"],
+            ["git", "status", "--porcelain", "output/monitor", "data/fundamentals/ice_cert_stock"],
             capture_output=True, text=True, cwd=str(ROOT), timeout=10, env=git_env
         )
         if res.stdout.strip():
@@ -663,7 +663,7 @@ def _run_git_sync_worker(commit_message: str) -> None:
                 subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=str(ROOT), check=False, timeout=5, env=git_env)
                 subprocess.run(["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"], cwd=str(ROOT), check=False, timeout=5, env=git_env)
                 _GIT_CONFIGURED = True
-            subprocess.run(["git", "add", "output/monitor/"], cwd=str(ROOT), check=False, timeout=10, env=git_env)
+            subprocess.run(["git", "add", "output/monitor/", "data/fundamentals/ice_cert_stock/"], cwd=str(ROOT), check=False, timeout=10, env=git_env)
             subprocess.run(["git", "commit", "-m", commit_message], cwd=str(ROOT), check=False, timeout=10, env=git_env)
             subprocess.run(["git", "pull", "--rebase", "-X", "ours", "origin", "main"], cwd=str(ROOT), check=False, timeout=15, env=git_env)
             subprocess.run(["git", "push", "origin", "main"], cwd=str(ROOT), check=False, timeout=15, env=git_env)
@@ -724,6 +724,13 @@ def main():
             register_telegram_bot_commands()
         except Exception:
             pass
+        print("[*] Refreshing latest ICE certified inventory reports on startup...", flush=True)
+        try:
+            if not args.no_download:
+                dl = download_latest_reports(ROOT / "data" / "fundamentals" / "ice_cert_stock", days_back=10, force_check=True)
+                print(f"[*] ICE inventory check complete ({len(dl)} new report(s) downloaded).", flush=True)
+        except Exception as e:
+            print(f"[!] Notice: Startup ICE report check skipped ({e}).", flush=True)
         print("[*] Pre-warming CQG Desktop live session for instant sub-second execution...", flush=True)
         try:
             from kcquant.cqg import get_warm_cqg_driver

@@ -7,10 +7,10 @@
       "rr": 1.85
     },
     "hk_spread:LONG": {
-      "timestamp_utc": "2026-12-15T14:40:51.086651+00:00",
+      "timestamp_utc": "2026-12-31T04:06:55.045098+00:00",
       "signal": "BUY H/K",
-      "entry": 2.9,
-      "rr": 2.31
+      "entry": 0.0,
+      "rr": 3.45
     }
   }
 }

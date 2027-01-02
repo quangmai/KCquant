@@ -405,9 +405,8 @@ def record_mr_priority_alert(
         "entry": alert.get("plan", {}).get("entry"),
         "rr": alert.get("plan", {}).get("rr"),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(state, f, indent=2)
+    from kcquant.io_utils import atomic_write_json
+    atomic_write_json(path, state)
 
 
 def format_mr_priority_alert_html(alert: dict, data: dict) -> str:
@@ -731,13 +730,18 @@ def main():
                 print(f"[*] ICE inventory check complete ({len(dl)} new report(s) downloaded).", flush=True)
         except Exception as e:
             print(f"[!] Notice: Startup ICE report check skipped ({e}).", flush=True)
-        print("[*] Pre-warming CQG Desktop live session for instant sub-second execution...", flush=True)
-        try:
-            from kcquant.cqg import get_warm_cqg_driver
-            get_warm_cqg_driver()
-            print("[*] CQG Desktop live session ready! Sub-second execution enabled.", flush=True)
-        except Exception as e:
-            print(f"[!] Notice: CQG pre-warm skipped ({e}). Will use fallback.", flush=True)
+        from kcquant.quote_provider import get_active_quote_provider
+        active_provider = get_active_quote_provider()
+        if active_provider.name == "cqg" and active_provider.is_configured():
+            print("[*] Pre-warming CQG Desktop live session for instant sub-second execution...", flush=True)
+            try:
+                from kcquant.cqg import get_warm_cqg_driver
+                get_warm_cqg_driver()
+                print("[*] CQG Desktop live session ready! Sub-second execution enabled.", flush=True)
+            except Exception as e:
+                print(f"[!] Notice: CQG pre-warm skipped ({e}). Will use fallback.", flush=True)
+        else:
+            print(f"[*] Active quote provider: {active_provider.name} (CQG pre-warm skipped).", flush=True)
         print(f"    Sending market updates every {args.interval // 60}m & listening for /pause and /resume. Press Ctrl+C to stop.", flush=True)
 
         # Read last report timestamp from log file so we resume cleanly

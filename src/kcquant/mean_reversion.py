@@ -233,8 +233,8 @@ def update_daily_ohlc_history(
 
     out_df = pd.DataFrame(sorted(records.values(), key=lambda r: r["date"])).tail(120).reset_index(drop=True)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        out_df.to_csv(path, index=False)
+        from kcquant.io_utils import atomic_write_csv
+        atomic_write_csv(out_df, path, index=False)
     except Exception as e:
         logger.warning(f"Could not persist daily OHLC CSV {path}: {e}")
     return out_df
@@ -696,8 +696,8 @@ def update_daily_spread_history(
 
     out_df = pd.DataFrame(sorted(records.values(), key=lambda r: r["date"])).tail(120).reset_index(drop=True)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        out_df.to_csv(path, index=False)
+        from kcquant.io_utils import atomic_write_csv
+        atomic_write_csv(out_df, path, index=False)
     except Exception as e:
         logger.warning(f"Could not persist daily H/K spread CSV {path}: {e}")
     return out_df

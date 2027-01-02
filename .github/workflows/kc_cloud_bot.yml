@@ -62,6 +62,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DATABENTO_API_KEY: ${{ secrets.DATABENTO_API_KEY }}
+          QUOTE_PROVIDER: ${{ vars.QUOTE_PROVIDER || 'cqg' }}
           CQG_USERNAME: ${{ secrets.CQG_USERNAME }}
           CQG_PASSWORD: ${{ secrets.CQG_PASSWORD }}
           CQG_BROKER: ${{ secrets.CQG_BROKER }}

@@ -200,14 +200,15 @@ def print_dashboard(data: dict):
 
 
 def persist_results(data: dict, out_dir: Path):
-    """Save latest status to JSON and append to historical CSV."""
+    """Atomically save latest status to JSON and append to historical CSV."""
+    from kcquant.io_utils import atomic_write_csv, atomic_write_json
+
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / "kc_market_status.json"
     csv_path = out_dir / "kc_market_history.csv"
 
-    # Save JSON
-    with open(json_path, "w") as f:
-        json.dump(data, f, indent=2)
+    # Save JSON atomically
+    atomic_write_json(json_path, data)
 
     # Append to CSV safely aligning columns
     row_df = pd.DataFrame([data])
@@ -216,12 +217,12 @@ def persist_results(data: dict, out_dir: Path):
             history = pd.read_csv(csv_path)
             if "as_of_report_date" in history.columns and not (history["as_of_report_date"] == data.get("as_of_report_date")).any():
                 combined = pd.concat([history, row_df], ignore_index=True)
-                combined.to_csv(csv_path, index=False)
+                atomic_write_csv(combined, csv_path, index=False)
         except Exception:
             # Fallback if CSV was somehow malformed
-            row_df.to_csv(csv_path, index=False)
+            atomic_write_csv(row_df, csv_path, index=False)
     else:
-        row_df.to_csv(csv_path, index=False)
+        atomic_write_csv(row_df, csv_path, index=False)
 
 
 def main():

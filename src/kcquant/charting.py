@@ -79,13 +79,15 @@ def record_cqg_intraday_snapshot(data: dict, csv_path: Path | None = None) -> Pa
             # Sort by datetime and keep last 288 5-min bars = 24h
             keep_cols = ["datetime_ny", "timestamp", "kch27", "kck27", "kcn27", "spread_hk", "spread_kn"]
             df = df[keep_cols].sort_values("datetime_ny").tail(288)
-            df.to_csv(path, index=False)
+            from kcquant.io_utils import atomic_write_csv
+            atomic_write_csv(df, path, index=False)
             return path
         except Exception as e:
             logger.warning(f"Error reading existing intraday CSV ({e}), creating fresh.")
 
     df = pd.DataFrame([new_row])
-    df.to_csv(path, index=False)
+    from kcquant.io_utils import atomic_write_csv
+    atomic_write_csv(df, path, index=False)
     return path
 
 
@@ -154,9 +156,8 @@ def get_prev_day_range(contract: str = "KCH27", target_date: str | None = None) 
                             "close": round(float(day_slice.iloc[-1]), 2),
                             "updated_at": now_ny.isoformat(),
                         }
-                        cache_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(cache_path, "w") as f:
-                            json.dump(result, f, indent=2)
+                        from kcquant.io_utils import atomic_write_json
+                        atomic_write_json(cache_path, result)
                         return result
         except Exception as e:
             logger.warning(f"Could not derive previous day range from CQG intraday CSV for {clean_sym}: {e}")

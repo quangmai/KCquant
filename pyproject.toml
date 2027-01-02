@@ -7,9 +7,18 @@ name = "kcquant"
 version = "0.1.0"
 description = "Coffee futures (ICE KC, later RC) research: data, roll engine, curve features"
 requires-python = ">=3.10"
-dependencies = ["pandas>=2.0", "numpy>=1.24", "matplotlib>=3.7", "scipy>=1.10", "pyarrow>=12", "selenium>=4.20"]
+dependencies = [
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "matplotlib>=3.7",
+    "scipy>=1.10",
+    "pyarrow>=12",
+    "requests>=2.28",
+    "xlrd>=2.0",
+]
 
 [project.optional-dependencies]
+cqg = ["selenium>=4.20"]
 databento = ["databento>=0.40"]
 dev = ["pytest>=7"]
 

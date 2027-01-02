@@ -34,6 +34,36 @@ def _safe_json(resp: requests.Response) -> dict:
         return {}
 
 
+def _truncate_caption(caption: str, max_len: int = 1024) -> str:
+    """Safely trim Telegram photo caption to <= 1024 chars without splitting an HTML tag."""
+    if len(caption) <= max_len:
+        return caption
+    cut = caption[: max_len - 1]
+    # Avoid leaving an unclosed '<tag' at the cut boundary
+    last_lt = cut.rfind("<")
+    last_gt = cut.rfind(">")
+    if last_lt > last_gt:
+        cut = cut[:last_lt]
+    return cut.rstrip() + "…"
+
+
+def _post_with_retry(url: str, *, retries: int = 1, **kwargs) -> requests.Response:
+    """Execute a Telegram POST with 1 retry on transient 5xx / network errors."""
+    import time
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            resp = _SESSION.post(url, **kwargs)
+            if resp.status_code < 500 or attempt == retries:
+                return resp
+        except requests.RequestException as err:
+            last_err = err
+            if attempt == retries:
+                raise
+        time.sleep(1.0)
+    raise last_err  # pragma: no cover
+
+
 def send_telegram_message(
     text: str,
     token: str | None = None,
@@ -64,7 +94,7 @@ def send_telegram_message(
         payload["reply_markup"] = reply_markup
 
     try:
-        resp = _SESSION.post(url, json=payload, timeout=12.0)
+        resp = _post_with_retry(url, json=payload, timeout=12.0)
         data = _safe_json(resp)
         if resp.status_code == 200 and data.get("ok"):
             return True, "Message sent successfully"
@@ -105,14 +135,18 @@ def send_telegram_photo(
         "parse_mode": parse_mode,
     }
     if caption:
-        data["caption"] = caption
+        data["caption"] = _truncate_caption(caption)
     if reply_markup is not None:
         data["reply_markup"] = json.dumps(reply_markup)
 
     try:
-        with open(path, "rb") as f:
-            files = {"photo": f}
-            resp = _SESSION.post(url, data=data, files=files, timeout=25.0)
+        photo_bytes = path.read_bytes()
+        resp = _post_with_retry(
+            url,
+            data=data,
+            files={"photo": (path.name, photo_bytes)},
+            timeout=25.0,
+        )
         data_resp = _safe_json(resp)
         if resp.status_code == 200 and data_resp.get("ok"):
             return True, "Photo sent successfully"

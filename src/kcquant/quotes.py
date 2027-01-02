@@ -15,23 +15,29 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 import pandas as pd
 
+from kcquant.io_utils import atomic_write_json
 from kcquant.notify import load_env
+from kcquant.quote_provider import (
+    get_active_quote_provider,
+    validate_kc_curve_quotes,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 NY_TZ = ZoneInfo("America/New_York")
 
 
 def fetch_live_contract_quote(contract: str, timeout: float = 6.0, max_retries: int = 2) -> dict | None:
-    """Fetch live intraday market quote for an ICE Coffee 'C' contract from CQG Desktop.
+    """Fetch live intraday market quote for an ICE Coffee 'C' contract from the active quote provider.
 
-    Retries 1-2 times if CQG fails; returns None if CQG quote cannot be retrieved.
+    Retries 1-2 times if live fetch fails; returns None if quote cannot be retrieved or fails sanity bounds.
     """
     clean = contract.replace(".NYB", "").strip().upper()
     try:
-        from kcquant.cqg import fetch_cqg_quotes
-        cqg_res = fetch_cqg_quotes([clean], max_retries=max_retries)
-        if cqg_res and clean in cqg_res:
-            return cqg_res[clean]
+        provider = get_active_quote_provider()
+        raw_res = provider.fetch_quotes([clean], max_retries=max_retries)
+        clean_res = validate_kc_curve_quotes(raw_res)
+        if clean_res and clean in clean_res:
+            return clean_res[clean]
     except Exception:
         pass
     return None
@@ -73,10 +79,11 @@ def fetch_live_zh_quotes(max_retries: int = 2) -> dict | None:
 
 
 def fetch_live_curve_quotes(max_retries: int = 2) -> dict | None:
-    """Fetch concurrent live CQG quotes for KCH27, KCK27, and KCN27 from CQG Desktop."""
+    """Fetch concurrent live quotes for KCH27, KCK27, and KCN27 from the active quote provider."""
     try:
-        from kcquant.cqg import fetch_cqg_quotes
-        cqg_res = fetch_cqg_quotes(["KCH27", "KCK27", "KCN27"], max_retries=max_retries)
+        provider = get_active_quote_provider()
+        raw_res = provider.fetch_quotes(["KCH27", "KCK27", "KCN27"], max_retries=max_retries)
+        cqg_res = validate_kc_curve_quotes(raw_res)
         if cqg_res and "KCH27" in cqg_res and "KCK27" in cqg_res:
             h_q = cqg_res["KCH27"]
             k_q = cqg_res["KCK27"]
@@ -115,7 +122,7 @@ def fetch_live_curve_quotes(max_retries: int = 2) -> dict | None:
                 "spread_hk": spread_hk,
                 "spread_kn": spread_kn,
                 "quote_time_ny": h_q["datetime_ny"],
-                "source": f"Live Market (CQG Desktop · {h_q['time_str']})"
+                "source": h_q.get("source") or f"Live Market ({provider.name.upper()} · {h_q['time_str']})"
             }
     except Exception:
         pass
@@ -339,11 +346,10 @@ def get_latest_kc_curve_prices(
             "quote_time_ny": datetime.now(NY_TZ).strftime("%Y-%m-%d %H:%M ET"),
             "cqg_ok": True,
         }
-        with open(cache_json, "w") as f:
-            json.dump(res, f, indent=2)
+        atomic_write_json(cache_json, res)
         return res
 
-    # 2. Live CQG Market Quotes (exclusively from CQG Desktop with 2 retries)
+    # 2. Live Market Quotes (via active pluggable quote provider with retries + sanity validation)
     cqg_failed = False
     if prefer_live:
         live = fetch_live_curve_quotes(max_retries=2)
@@ -362,8 +368,7 @@ def get_latest_kc_curve_prices(
                 "live_meta": live,
                 "cqg_ok": True,
             }
-            with open(cache_json, "w") as f:
-                json.dump(res, f, indent=2)
+            atomic_write_json(cache_json, res)
             return res
         cqg_failed = True
         if cache_json.exists():
